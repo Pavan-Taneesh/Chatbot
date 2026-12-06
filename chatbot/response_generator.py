@@ -24,6 +24,7 @@ Rules:
 - If the user asks for a fact the record does not include (author, year, cast), say the record does not include it, then give it as (general knowledge). Never say a title is "not in my dataset" when it appears in DATASET RECORDS. Never label a title as general knowledge if it appears in DATASET RECORDS.
 - If the user asks for a source or link, give the source field of the matching record. Never include a URL, link or source in an answer unless the user explicitly asks for one.
 - Fields in the records (format, year, author, director, studio, language, premise) are dataset facts. Use them without any label. Any fact not in the records (cast, awards, plot details beyond the premise) must be labeled "(general knowledge)".
+- If a USER WATCHLIST block is present, it is the user's own list, not dataset facts. Never recommend a title they marked Completed or Dropped, including (general knowledge) picks. A title marked Want or Currently may be mentioned as already on their list.
 - Do not greet ("Hey there!", "Hello!") after the first message of a conversation."""
 
 SPOILER_RULES = {
@@ -110,7 +111,7 @@ def _call_gemini(prompt: str, api_key: str) -> str:
     return (resp.text or "").strip()
 
 
-def generate_response(message: str, domain: str, records: list[dict], history: list[dict], spoiler_level: str = "off") -> str:
+def generate_response(message: str, domain: str, records: list[dict], history: list[dict], spoiler_level: str = "off", watchlist_note: str = "") -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         return _fallback(domain, records)
@@ -119,7 +120,8 @@ def generate_response(message: str, domain: str, records: list[dict], history: l
     prompt = (
         f"DETECTED DOMAIN: {domain}\n\n"
         f"DATASET RECORDS:\n{_format_records(records)}\n\n"
-        f"CONVERSATION SO FAR:\n{_format_history(history)}\n\n"
+        + (f"{watchlist_note}\n\n" if watchlist_note else "")
+        + f"CONVERSATION SO FAR:\n{_format_history(history)}\n\n"
         + (f"{spoiler}\n\n" if spoiler else "")
         + f"USER MESSAGE: {message}"
     )

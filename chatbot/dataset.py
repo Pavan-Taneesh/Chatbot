@@ -47,7 +47,14 @@ def _is_seed_title(msg: str, title: str) -> bool:
     return re.search(pattern, msg) is not None
 
 
-def search_titles(message: str, domain: str, titles: list[dict], limit: int = 5) -> list[dict]:
+def search_titles(
+    message: str,
+    domain: str,
+    titles: list[dict],
+    limit: int = 5,
+    exclude: set[tuple[str, str]] | None = None,
+) -> list[dict]:
+    # exclude: (title, domain) pairs to skip (finished or dropped), unless user names them
     msg = (message or "").lower()
     query = _tokens(msg)
     for phrase, extra in MOOD_HINTS.items():
@@ -65,6 +72,8 @@ def search_titles(message: str, domain: str, titles: list[dict], limit: int = 5)
         if domain != "unknown" and rec["domain"] != domain:
             continue
         if (rec["title"], rec["domain"]) in seed_keys:
+            continue
+        if exclude and (rec["title"], rec["domain"]) in exclude and not _contains_title(msg, rec["title"]):
             continue
 
         score = 0
