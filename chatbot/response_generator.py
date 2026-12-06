@@ -15,8 +15,10 @@ Rules:
   knowledge, but label it clearly as outside the dataset.
 - If the domain is unclear, ask the user a short clarifying question.
 - Keep answers short and conversational. Recommend at most 3 titles, with a one-line reason each.
-- Respect preferences such as "less violent" or "something lighter"."""
-
+- Respect preferences such as "less violent" or "something lighter".
+- Only call something "from my dataset" if it appears in the DATASET RECORDS.
+- Any fact not in the records (author, year, cast, plot details) must be labeled "(general knowledge)".
+- Never present general knowledge as dataset content."""
 
 def _format_records(records: list[dict]) -> str:
     if not records:
