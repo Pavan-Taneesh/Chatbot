@@ -22,9 +22,8 @@ Rules:
 - Respect preferences such as "less violent" or "something lighter".
 - Only call something "from my dataset" if it appears in the DATASET RECORDS.
 - If the user asks for a fact the record does not include (author, year, cast), say the record does not include it, then give it as (general knowledge). Never say a title is "not in my dataset" when it appears in DATASET RECORDS. Never label a title as general knowledge if it appears in DATASET RECORDS.
-- If the user asks for a source or link, give the source field of the matching record. Otherwise do not mention sources.
-- Any fact not in the records (author, year, cast, plot details) must be labeled "(general knowledge)".
-- Never present general knowledge as dataset content.
+- If the user asks for a source or link, give the source field of the matching record. Never include a URL, link or source in an answer unless the user explicitly asks for one.
+- Fields in the records (format, year, author, director, studio, language, premise) are dataset facts. Use them without any label. Any fact not in the records (cast, awards, plot details beyond the premise) must be labeled "(general knowledge)".
 - Do not greet ("Hey there!", "Hello!") after the first message of a conversation."""
 
 SPOILER_RULES = {
@@ -47,16 +46,29 @@ SPOILER_RULES = {
     ),
 }
 
+CREATOR_LABEL = {
+    "book": "author", "webnovel": "author", "manga": "author",
+    "movie": "director", "series": "creator or director", "anime": "studio",
+}
+
+
 def _format_records(records: list[dict]) -> str:
     if not records:
         return "(no matching records)"
     lines = []
     for r in records:
-        lines.append(
-            f"- {r['title']} [{r['domain']}] | genre: {r['genre']} | "
-            f"themes: {r['themes']} | {r['description']} | "
-            f"source (show ONLY if user asks for it): {r['source']}"
-        )
+        creator_label = CREATOR_LABEL.get(r.get("format", ""), "creator")
+        parts = [f"{r['title']} [{r['domain']}]"]
+        for label, key in (("format", "format"), ("year", "year"), (creator_label, "creator"), ("language", "language")):
+            if str(r.get(key, "")).strip():
+                parts.append(f"{label}: {r[key]}")
+        parts.append(f"genre: {r['genre']}")
+        parts.append(f"themes: {r['themes']}")
+        parts.append(str(r["description"]))
+        if str(r.get("premise", "")).strip():
+            parts.append(f"premise: {r['premise']}")
+        parts.append(f"source (show ONLY if user asks for it): {r['source']}")
+        lines.append("- " + " | ".join(parts))
     return "\n".join(lines)
 
 
