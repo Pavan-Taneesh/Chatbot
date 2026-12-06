@@ -48,6 +48,7 @@ EXAMPLES = [
 CHATS_PATH = Path(__file__).resolve().parent / "data" / "chats.json"
 MAX_CHATS = 50
 
+SPOILER_LEVELS = {"Off": "off", "Light": "light", "Strict": "strict"}
 
 # ---------- data ----------
 @st.cache_data(show_spinner=False)
@@ -125,7 +126,8 @@ def ask_bot(message: str) -> str:
     # history = everything before this message, as [{"role", "content"}, ...]
     history = [dict(m) for m in st.session_state.messages]
     try:
-        answer = handle_message(message, history)
+        level = SPOILER_LEVELS.get(st.session_state.get("spoiler_ui", "Off"), "off")
+        answer = handle_message(message, history, spoiler_level=level)
     except Exception as exc:
         return (
             "Something went wrong while generating the answer "
@@ -164,7 +166,12 @@ with st.sidebar:
     for i, example in enumerate(EXAMPLES):
         if st.button(example, key=f"ex{i}", use_container_width=True):
             st.session_state.pending = example
-
+    st.selectbox(
+        "Spoiler mode",
+        list(SPOILER_LEVELS),
+        key="spoiler_ui",
+        help="Best effort. Not a guarantee.",
+    )  
     with st.expander("Dataset used by the bot"):
         if titles is not None:
             st.caption(f"{len(titles)} titles")

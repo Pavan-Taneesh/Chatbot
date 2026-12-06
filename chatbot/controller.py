@@ -1,8 +1,17 @@
+import re
+
 from chatbot.dataset import find_named_title, load_titles, search_titles
 from chatbot.domain_detector import detect_domain
 from chatbot.response_generator import generate_response
 
 _TITLES = None
+
+_NO_SPOILER = re.compile(
+    r"no spoilers?|spoiler[- ]?free|without (any )?spoilers?"
+    r"|without (revealing|spoiling)|(do not|don'?t) spoil"
+    r"|(do not|don'?t) want (any )?spoilers?",
+    re.IGNORECASE,
+)
 
 
 def _get_titles() -> list[dict]:
@@ -12,12 +21,22 @@ def _get_titles() -> list[dict]:
     return _TITLES
 
 
-def handle_message(message: str, history: list[dict]) -> str:
+def _spoiler_level(message: str, chosen: str) -> str:
+    """Sidebar setting wins. Else detect a spoiler-free request in the message."""
+    if chosen in ("light", "strict"):
+        return chosen
+    if _NO_SPOILER.search(message):
+        return "message"
+    return "off"
+
+
+def handle_message(message: str, history: list[dict], spoiler_level: str = "off") -> str:
     """
     Main entry point. UI calls only this.
 
     message: latest user text
     history: previous turns, list of {"role": "user" | "assistant", "content": str}
+    spoiler_level: "off" | "light" | "strict" (sidebar setting)
     returns: assistant reply as plain string
     """
     message = (message or "").strip()
@@ -32,7 +51,8 @@ def handle_message(message: str, history: list[dict]) -> str:
         named = find_named_title(message, titles, hint)
         domain = named["domain"] if named else detect_domain(message, history)
         records = search_titles(message, domain, titles)
-        return generate_response(message, domain, records, history)
+        level = _spoiler_level(message, spoiler_level)
+        return generate_response(message, domain, records, history, level)
     except Exception as e:
         print(f"[controller] error: {e}")
         return "Sorry, something went wrong. Please try again."
