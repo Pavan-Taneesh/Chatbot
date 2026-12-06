@@ -3,6 +3,7 @@
 The UI only knows about `handle_message(message, history) -> str`.
 Everything else (domain detection, search, AI) lives in chatbot/.
 """
+import pandas as pd
 import streamlit as st
 
 from chatbot.dataset import load_titles, DATASET_PATH
@@ -102,7 +103,7 @@ with st.sidebar:
     with st.expander("Dataset used by the bot"):
         if titles is not None:
             st.caption(f"{len(titles)} titles")
-            st.dataframe(titles[["title", "domain", "genre"]], hide_index=True)
+            st.dataframe(pd.DataFrame(titles)[["title", "domain", "genre"]], hide_index=True)
         else:
             st.caption("Not loaded.")
 

@@ -4,6 +4,7 @@ from pathlib import Path
 import pandas as pd
 
 DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "titles.csv"
+DATASET_PATH = DATA_PATH  # alias: app.py imports this name
 
 STOPWORDS = {
     "a", "an", "the", "is", "are", "of", "to", "for", "and", "or", "me",
