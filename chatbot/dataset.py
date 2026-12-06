@@ -12,6 +12,13 @@ STOPWORDS = {
     "anime", "manga", "movie", "film", "series", "show", "book", "novel",
 }
 
+MOOD_HINTS = {
+    "less violent": "light hearted wholesome comedy",
+    "lighter": "light hearted wholesome comedy",
+    "wholesome": "light hearted wholesome comedy",
+    "funny": "comedy light hearted",
+    "light": "light hearted",
+}
 
 def load_titles(path: Path = DATA_PATH) -> list[dict]:
     df = pd.read_csv(path).fillna("")
@@ -26,7 +33,9 @@ def _tokens(text: str) -> set[str]:
 def search_titles(message: str, domain: str, titles: list[dict], limit: int = 5) -> list[dict]:
     msg = (message or "").lower()
     query = _tokens(msg)
-
+    for phrase, extra in MOOD_HINTS.items():
+        if phrase in msg:
+            query |= _tokens(extra)
     scored = []
     for rec in titles:
         if domain != "unknown" and rec["domain"] != domain:
