@@ -27,6 +27,25 @@ Rules:
 - Never present general knowledge as dataset content.
 - Do not greet ("Hey there!", "Hello!") after the first message of a conversation."""
 
+SPOILER_RULES = {
+    "light": (
+        "SPOILER MODE: light. This overrides all other rules. Do not reveal twists, "
+        "deaths, endings, or hidden identities. Premise and setup only. Any "
+        "(general knowledge) pick must be title and genre only, with no plot details."
+    ),
+    "strict": (
+        "SPOILER MODE: strict. This overrides all other rules. Use ONLY the opening "
+        "premise from the DATASET RECORDS. Add no plot details from general knowledge. "
+        "Add no (general knowledge) picks. If the user asks about later events, say "
+        "you cannot discuss them in spoiler-free mode."
+    ),
+    "message": (
+        "SPOILER MODE: the user asked for a spoiler-free answer. This overrides all "
+        "other rules. Obey the limit stated in their message (for example only up to "
+        "Season 1). If no limit is stated, give the premise only. Never reveal twists, "
+        "deaths, or endings beyond that limit. Add no (general knowledge) plot details."
+    ),
+}
 
 def _format_records(records: list[dict]) -> str:
     if not records:
@@ -79,16 +98,18 @@ def _call_gemini(prompt: str, api_key: str) -> str:
     return (resp.text or "").strip()
 
 
-def generate_response(message: str, domain: str, records: list[dict], history: list[dict]) -> str:
+def generate_response(message: str, domain: str, records: list[dict], history: list[dict], spoiler_level: str = "off") -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         return _fallback(domain, records)
 
+    spoiler = SPOILER_RULES.get(spoiler_level, "")
     prompt = (
         f"DETECTED DOMAIN: {domain}\n\n"
         f"DATASET RECORDS:\n{_format_records(records)}\n\n"
         f"CONVERSATION SO FAR:\n{_format_history(history)}\n\n"
-        f"USER MESSAGE: {message}"
+        + (f"{spoiler}\n\n" if spoiler else "")
+        + f"USER MESSAGE: {message}"
     )
     try:
         answer = _call_gemini(prompt, api_key)
