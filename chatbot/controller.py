@@ -1,4 +1,4 @@
-from chatbot.dataset import load_titles, search_titles
+from chatbot.dataset import find_named_title, load_titles, search_titles
 from chatbot.domain_detector import detect_domain
 from chatbot.response_generator import generate_response
 
@@ -27,8 +27,10 @@ def handle_message(message: str, history: list[dict]) -> str:
     history = history or []
 
     try:
-        domain = detect_domain(message, history)
-        records = search_titles(message, domain, _get_titles())
+        titles = _get_titles()
+        named = find_named_title(message, titles)
+        domain = named["domain"] if named else detect_domain(message, history)
+        records = search_titles(message, domain, titles)
         return generate_response(message, domain, records, history)
     except Exception as e:
         print(f"[controller] error: {e}")

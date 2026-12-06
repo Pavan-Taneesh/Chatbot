@@ -57,3 +57,15 @@ def search_titles(message: str, domain: str, titles: list[dict], limit: int = 5)
     if not hits:
         hits = [rec for _, rec in scored][:limit]
     return hits
+def find_named_title(message: str, titles: list[dict]) -> dict | None:
+    msg = (message or "").lower()
+    for rec in titles:
+        if rec["title"].lower() in msg:
+            return rec
+    return None
+def find_named_title(message: str, titles: list[dict]) -> dict | None:
+    msg = (message or "").lower()
+    for rec in titles:
+        if rec["title"].lower() in msg:
+            return rec
+    return None
