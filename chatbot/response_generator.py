@@ -21,6 +21,7 @@ Rules:
 - Keep answers short and conversational. Recommend at most 3 titles, with a one-line reason each.
 - Respect preferences such as "less violent" or "something lighter".
 - Only call something "from my dataset" if it appears in the DATASET RECORDS.
+- If the user asks for a source or link, give the source field of the matching record. Otherwise do not mention sources.
 - Any fact not in the records (author, year, cast, plot details) must be labeled "(general knowledge)".
 - Never present general knowledge as dataset content.
 - Do not greet ("Hey there!", "Hello!") after the first message of a conversation."""
@@ -33,7 +34,8 @@ def _format_records(records: list[dict]) -> str:
     for r in records:
         lines.append(
             f"- {r['title']} [{r['domain']}] | genre: {r['genre']} | "
-            f"themes: {r['themes']} | {r['description']}"
+            f"themes: {r['themes']} | {r['description']} | "
+            f"source (show ONLY if user asks for it): {r['source']}"
         )
     return "\n".join(lines)
 
