@@ -1,5 +1,7 @@
 import re
 
+from chatbot import watchlist
+from chatbot.watchlist_commands import handle_watchlist_command
 from chatbot.dataset import find_named_title, load_titles, search_titles
 from chatbot.domain_detector import detect_domain
 from chatbot.response_generator import generate_response
@@ -47,12 +49,25 @@ def handle_message(message: str, history: list[dict], spoiler_level: str = "off"
 
     try:
         titles = _get_titles()
+
+        # watchlist commands are answered locally, no AI call
+        try:
+            reply = handle_watchlist_command(message, titles)
+        except Exception as e:
+            print(f"[controller] watchlist command error: {e}")
+            reply = None
+        if reply:
+            return reply
+
         hint = detect_domain(message, [])  # message only, no history
         named = find_named_title(message, titles, hint)
         domain = named["domain"] if named else detect_domain(message, history)
-        records = search_titles(message, domain, titles)
+        records = search_titles(message, domain, titles, exclude=watchlist.skip_keys())
         level = _spoiler_level(message, spoiler_level)
-        return generate_response(message, domain, records, history, level)
+        return generate_response(
+            message, domain, records, history, level,
+            watchlist_note=watchlist.prompt_context(),
+        )
     except Exception as e:
         print(f"[controller] error: {e}")
         return "Sorry, something went wrong. Please try again."

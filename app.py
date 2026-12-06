@@ -7,6 +7,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from chatbot import watchlist as wl
+from chatbot.dataset import load_titles, DATASET_PATH
 from chatbot.dataset import load_titles, DATASET_PATH
 
 # Use Member 1's real controller if it exists; otherwise fall back to the stub
@@ -42,6 +44,7 @@ EXAMPLES = [
     "Recommend a thriller movie",
     "What is 1984 about?",
     "Something similar to Death Note, but less violent",
+    "Show my watchlist",
     "Recommend something dark and mysterious",
 ]
 
@@ -118,6 +121,23 @@ def delete_chat(chat_id: str):
     if st.session_state.current_id == chat_id:
         reset_chat()
 
+# ---------- watchlist callbacks ----------
+def wl_change_status(entry_key: str, widget_key: str):
+    wl.set_status_by_key(entry_key, st.session_state[widget_key])
+
+
+def wl_remove(entry_key: str):
+    wl.remove_by_key(entry_key)
+
+
+def wl_add():
+    rec = next(
+        (r for r in (titles or []) if wl.list_of(r) == st.session_state.get("wl_add_list")
+         and r["title"] == st.session_state.get("wl_add_title")),
+        None,
+    )
+    if rec:
+        wl.set_status(rec, st.session_state.get("wl_add_status", "Want"))
 
 def ask_bot(message: str) -> str:
     """Call the chatbot and always return a displayable string."""
@@ -160,6 +180,39 @@ with st.sidebar:
             args=(cid,),
         )
         col_del.button("✕", key=f"del_{cid}", help="Delete chat", on_click=delete_chat, args=(cid,))
+
+    st.divider()
+    with st.expander("📚 My watchlist"):
+        tabs = st.tabs([wl.LIST_LABELS[n] for n in wl.LISTS])
+        for name, tab in zip(wl.LISTS, tabs):
+            with tab:
+                items = wl.entries(name)
+                if not items:
+                    st.caption("Nothing here yet.")
+                for e in items:
+                    k = wl.entry_key(e)
+                    # status is part of the widget key so the box follows changes made in chat
+                    wkey = f"wl_st_{k}_{e['status']}"
+                    st.markdown(f"**{e['title']}**")
+                    c_status, c_del = st.columns([4, 1])
+                    c_status.selectbox(
+                        "Status", wl.STATUSES, index=wl.STATUSES.index(e["status"]),
+                        key=wkey, label_visibility="collapsed",
+                        on_change=wl_change_status, args=(k, wkey),
+                    )
+                    c_del.button("✕", key=f"wl_del_{k}_{e['status']}", help="Remove",
+                                 on_click=wl_remove, args=(k,))
+        st.markdown("**Add a title**")
+        add_list = st.selectbox(
+            "List", wl.LISTS, format_func=wl.LIST_LABELS.get, key="wl_add_list",
+        )
+        options = sorted(r["title"] for r in (titles or []) if wl.list_of(r) == add_list)
+        if options:
+            st.selectbox("Title", options, key="wl_add_title")
+            st.selectbox("Status", wl.STATUSES, key="wl_add_status")
+            st.button("Add to watchlist", use_container_width=True, on_click=wl_add)
+        else:
+            st.caption("No titles in this list in the dataset.")
 
     st.divider()
     st.header("Try asking")
