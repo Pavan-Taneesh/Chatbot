@@ -19,8 +19,9 @@ MOOD_HINTS = {
     "wholesome": "light hearted wholesome comedy",
     "funny": "comedy light hearted",
     "light": "light hearted",
+    "animated": "animation",
+    "cartoon": "animation",
 }
-
 
 def load_titles(path: Path = DATA_PATH) -> list[dict]:
     df = pd.read_csv(path, dtype=str).fillna("")

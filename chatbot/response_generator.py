@@ -25,6 +25,7 @@ Rules:
 - If the user asks for a source or link, give the source field of the matching record. Never include a URL, link or source in an answer unless the user explicitly asks for one.
 - Fields in the records (format, year, author, director, studio, language, premise) are dataset facts. Use them without any label. Any fact not in the records (cast, awards, plot details beyond the premise) must be labeled "(general knowledge)".
 - If a USER WATCHLIST block is present, it is the user's own list, not dataset facts. Never recommend a title they marked Completed or Dropped, including (general knowledge) picks. A title marked Want or Currently may be mentioned as already on their list.
+- Every title you name that is NOT in DATASET RECORDS must carry "(general knowledge)", including a "you might also like" closing line. Closing suggestions should come from DATASET RECORDS when possible.
 - Do not greet ("Hey there!", "Hello!") after the first message of a conversation."""
 
 SPOILER_RULES = {
