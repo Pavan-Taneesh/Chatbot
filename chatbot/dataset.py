@@ -1,0 +1,50 @@
+import re
+from pathlib import Path
+
+import pandas as pd
+
+DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "titles.csv"
+
+STOPWORDS = {
+    "a", "an", "the", "is", "are", "of", "to", "for", "and", "or", "me",
+    "i", "you", "can", "what", "who", "about", "tell", "give", "suggest",
+    "recommend", "good", "best", "some", "something", "like", "similar",
+    "anime", "manga", "movie", "film", "series", "show", "book", "novel",
+}
+
+
+def load_titles(path: Path = DATA_PATH) -> list[dict]:
+    df = pd.read_csv(path).fillna("")
+    return df.to_dict(orient="records")
+
+
+def _tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9']+", text.lower())
+    return {w for w in words if w not in STOPWORDS and len(w) > 2}
+
+
+def search_titles(message: str, domain: str, titles: list[dict], limit: int = 5) -> list[dict]:
+    msg = (message or "").lower()
+    query = _tokens(msg)
+
+    scored = []
+    for rec in titles:
+        if domain != "unknown" and rec["domain"] != domain:
+            continue
+
+        score = 0
+        if rec["title"].lower() in msg:
+            score += 10  # user named this title
+
+        blob = " ".join(str(rec[k]) for k in ("title", "genre", "description", "themes"))
+        score += len(query & _tokens(blob))
+
+        scored.append((score, rec))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    hits = [rec for score, rec in scored if score > 0][:limit]
+
+    # nothing matched: return few same-domain records so AI has something to work with
+    if not hits:
+        hits = [rec for _, rec in scored][:limit]
+    return hits
