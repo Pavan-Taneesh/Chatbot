@@ -23,7 +23,7 @@ MOOD_HINTS = {
 
 
 def load_titles(path: Path = DATA_PATH) -> list[dict]:
-    df = pd.read_csv(path).fillna("")
+    df = pd.read_csv(path, dtype=str).fillna("")
     return df.to_dict(orient="records")
 
 
@@ -71,7 +71,7 @@ def search_titles(message: str, domain: str, titles: list[dict], limit: int = 5)
         if _contains_title(msg, rec["title"]):
             score += 10  # user named this title
 
-        blob = " ".join(str(rec[k]) for k in ("title", "genre", "description", "themes"))
+        blob = " ".join(str(rec.get(k, "")) for k in ("title", "genre", "description", "themes", "premise", "creator"))
         score += len(query & _tokens(blob))
 
         scored.append((score, rec))
