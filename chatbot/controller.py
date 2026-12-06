@@ -1,13 +1,35 @@
+from chatbot.dataset import load_titles, search_titles
+from chatbot.domain_detector import detect_domain
+from chatbot.response_generator import generate_response
+
+_TITLES = None
+
+
+def _get_titles() -> list[dict]:
+    global _TITLES
+    if _TITLES is None:
+        _TITLES = load_titles()
+    return _TITLES
+
+
 def handle_message(message: str, history: list[dict]) -> str:
     """
     Main entry point. UI calls only this.
 
     message: latest user text
-    history: list of {"role": "user" | "assistant", "content": str}
+    history: previous turns, list of {"role": "user" | "assistant", "content": str}
     returns: assistant reply as plain string
     """
     message = (message or "").strip()
     if not message:
         return "Please type a question."
 
-    return f"[stub] You said: {message}"
+    history = history or []
+
+    try:
+        domain = detect_domain(message, history)
+        records = search_titles(message, domain, _get_titles())
+        return generate_response(message, domain, records, history)
+    except Exception as e:
+        print(f"[controller] error: {e}")
+        return "Sorry, something went wrong. Please try again."

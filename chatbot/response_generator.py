@@ -1,0 +1,84 @@
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+SYSTEM_PROMPT = """You are a friendly entertainment assistant covering three areas:
+anime/manga, movies/series, and literature (books/webnovels).
+
+Rules:
+- Ground factual answers and recommendations in the provided DATASET RECORDS.
+- If the records do not cover the question, say so honestly. You may add general
+  knowledge, but label it clearly as outside the dataset.
+- If the domain is unclear, ask the user a short clarifying question.
+- Keep answers short and conversational. Recommend at most 3 titles, with a one-line reason each.
+- Respect preferences such as "less violent" or "something lighter"."""
+
+
+def _format_records(records: list[dict]) -> str:
+    if not records:
+        return "(no matching records)"
+    lines = []
+    for r in records:
+        lines.append(
+            f"- {r['title']} [{r['domain']}] | genre: {r['genre']} | "
+            f"themes: {r['themes']} | {r['description']}"
+        )
+    return "\n".join(lines)
+
+
+def _format_history(history: list[dict], max_turns: int = 6) -> str:
+    lines = []
+    for turn in (history or [])[-max_turns:]:
+        who = "User" if turn.get("role") == "user" else "Assistant"
+        lines.append(f"{who}: {turn.get('content', '')}")
+    return "\n".join(lines) or "(none)"
+
+
+def _fallback(domain: str, records: list[dict]) -> str:
+    if domain == "unknown":
+        return (
+            "I can help with anime/manga, movies/series, or books. "
+            "Which one are you interested in?"
+        )
+    if not records:
+        return "I couldn't find a match in my dataset. Try another title or genre."
+    lines = ["Here is what I found in my dataset:"]
+    for r in records[:3]:
+        lines.append(f"- {r['title']} ({r['genre']}): {r['description']}")
+    return "\n".join(lines)
+
+
+def _call_gemini(prompt: str, api_key: str) -> str:
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    resp = client.models.generate_content(
+        model=MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+    )
+    return (resp.text or "").strip()
+
+
+def generate_response(message: str, domain: str, records: list[dict], history: list[dict]) -> str:
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        return _fallback(domain, records)
+
+    prompt = (
+        f"DETECTED DOMAIN: {domain}\n\n"
+        f"DATASET RECORDS:\n{_format_records(records)}\n\n"
+        f"CONVERSATION SO FAR:\n{_format_history(history)}\n\n"
+        f"USER MESSAGE: {message}"
+    )
+    try:
+        answer = _call_gemini(prompt, api_key)
+        return answer or _fallback(domain, records)
+    except Exception as e:
+        print(f"[response_generator] AI call failed: {e}")
+        return _fallback(domain, records)
