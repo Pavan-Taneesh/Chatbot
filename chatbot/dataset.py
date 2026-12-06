@@ -85,10 +85,14 @@ def search_titles(message: str, domain: str, titles: list[dict], limit: int = 5)
     return hits
 
 
-def find_named_title(message: str, titles: list[dict]) -> dict | None:
+def find_named_title(message: str, titles: list[dict], preferred_domain: str = "unknown") -> dict | None:
     msg = (message or "").lower()
     hits = [rec for rec in titles if _contains_title(msg, rec["title"])]
     if not hits:
         return None
+    # same title in two domains ("The Odyssey"): use domain hint like "book"
+    preferred = [r for r in hits if r["domain"] == preferred_domain]
+    if preferred:
+        hits = preferred
     # prefer the longest title: "Death Note" over a shorter title inside it
     return max(hits, key=lambda r: len(r["title"]))

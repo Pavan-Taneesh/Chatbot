@@ -28,7 +28,8 @@ def handle_message(message: str, history: list[dict]) -> str:
 
     try:
         titles = _get_titles()
-        named = find_named_title(message, titles)
+        hint = detect_domain(message, [])  # message only, no history
+        named = find_named_title(message, titles, hint)
         domain = named["domain"] if named else detect_domain(message, history)
         records = search_titles(message, domain, titles)
         return generate_response(message, domain, records, history)
