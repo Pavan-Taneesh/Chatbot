@@ -1,8 +1,9 @@
-"""ReelVerse - Streamlit chat UI (Member 2).
+"""ReelVerse - Streamlit chat UI (Member 2) with saved chat history."""
+import json
+import time
+import uuid
+from pathlib import Path
 
-The UI only knows about `handle_message(message, history) -> str`.
-Everything else (domain detection, search, AI) lives in chatbot/.
-"""
 import pandas as pd
 import streamlit as st
 
@@ -44,6 +45,9 @@ EXAMPLES = [
     "Recommend something dark and mysterious",
 ]
 
+CHATS_PATH = Path(__file__).resolve().parent / "data" / "chats.json"
+MAX_CHATS = 50
+
 
 # ---------- data ----------
 @st.cache_data(show_spinner=False)
@@ -60,7 +64,33 @@ except Exception as exc:
     data_error = f"Could not read the dataset: {exc}"
 
 
+# ---------- saved chats (data/chats.json) ----------
+def load_chats() -> dict:
+    try:
+        data = json.loads(CHATS_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_chats(chats: dict) -> None:
+    """Keep only the newest MAX_CHATS and write to disk. Never crash the UI."""
+    try:
+        newest = sorted(chats.items(), key=lambda kv: kv[1].get("updated", 0), reverse=True)
+        for old_id, _ in newest[MAX_CHATS:]:
+            chats.pop(old_id, None)
+        tmp = CHATS_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(chats, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(CHATS_PATH)
+    except Exception as exc:
+        print(f"[app] could not save chats: {exc}")
+
+
 # ---------- state ----------
+if "chats" not in st.session_state:
+    st.session_state.chats = load_chats()
+if "current_id" not in st.session_state:
+    st.session_state.current_id = None  # None = new chat, not saved yet
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "assistant", "content": GREETING}]
 if "pending" not in st.session_state:
@@ -68,8 +98,24 @@ if "pending" not in st.session_state:
 
 
 def reset_chat():
+    st.session_state.current_id = None
     st.session_state.messages = [{"role": "assistant", "content": GREETING}]
     st.session_state.pending = None
+
+
+def open_chat(chat_id: str):
+    chat = st.session_state.chats.get(chat_id)
+    if chat:
+        st.session_state.current_id = chat_id
+        st.session_state.messages = [dict(m) for m in chat["messages"]]
+        st.session_state.pending = None
+
+
+def delete_chat(chat_id: str):
+    st.session_state.chats.pop(chat_id, None)
+    save_chats(st.session_state.chats)
+    if st.session_state.current_id == chat_id:
+        reset_chat()
 
 
 def ask_bot(message: str) -> str:
@@ -91,14 +137,33 @@ def ask_bot(message: str) -> str:
 
 # ---------- sidebar ----------
 with st.sidebar:
+    st.button("➕ New chat", use_container_width=True, on_click=reset_chat)
+
+    st.subheader("Recent chats")
+    ordered = sorted(
+        st.session_state.chats.items(),
+        key=lambda kv: kv[1].get("updated", 0),
+        reverse=True,
+    )
+    if not ordered:
+        st.caption("No saved chats yet.")
+    for cid, chat in ordered:
+        col_open, col_del = st.columns([5, 1])
+        col_open.button(
+            chat.get("title", "Chat"),
+            key=f"open_{cid}",
+            use_container_width=True,
+            type="primary" if cid == st.session_state.current_id else "secondary",
+            on_click=open_chat,
+            args=(cid,),
+        )
+        col_del.button("✕", key=f"del_{cid}", help="Delete chat", on_click=delete_chat, args=(cid,))
+
+    st.divider()
     st.header("Try asking")
     for i, example in enumerate(EXAMPLES):
         if st.button(example, key=f"ex{i}", use_container_width=True):
             st.session_state.pending = example
-    st.divider()
-    if st.button("Clear chat", use_container_width=True):
-        reset_chat()
-        st.rerun()
 
     with st.expander("Dataset used by the bot"):
         if titles is not None:
@@ -141,3 +206,17 @@ if user_text is not None:
         # Save after the call so `history` above excludes the current message.
         st.session_state.messages.append({"role": "user", "content": user_text})
         st.session_state.messages.append({"role": "assistant", "content": reply})
+
+        # save this chat; first message creates it and names it
+        cid = st.session_state.current_id
+        if cid is None:
+            cid = uuid.uuid4().hex[:8]
+            st.session_state.current_id = cid
+            one_line = " ".join(user_text.split())
+            title = one_line if len(one_line) <= 32 else one_line[:30].rstrip() + "…"
+            st.session_state.chats[cid] = {"title": title, "messages": [], "updated": 0}
+        chat = st.session_state.chats[cid]
+        chat["messages"] = [dict(m) for m in st.session_state.messages]
+        chat["updated"] = time.time()
+        save_chats(st.session_state.chats)
+        st.rerun()  # redraw sidebar so the chat shows up in the list
