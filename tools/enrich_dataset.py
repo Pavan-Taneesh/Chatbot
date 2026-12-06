@@ -28,7 +28,7 @@ SRC = ROOT / "data" / "dataset_v3.xlsx"
 OUT = ROOT / "data" / "dataset_v3.xlsx"  # edited in place, rows only filled when empty
 
 NEW_COLS = ["format", "year", "creator", "language", "premise", "source_url", "match_note", "check"]
-HEADERS = {"User-Agent": "ReelVerse-college-project/1.0"}
+HEADERS = {"User-Agent": "YOMI-college-project/1.0"}
 
 
 def norm(text: str) -> str:

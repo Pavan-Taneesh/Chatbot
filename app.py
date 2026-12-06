@@ -1,4 +1,4 @@
-"""ReelVerse - Streamlit chat UI (Member 2) with saved chat history."""
+"""YOMI - Streamlit chat UI (Member 2) with saved chat history."""
 import json
 import time
 import uuid
@@ -23,7 +23,7 @@ except Exception as exc:  # missing file, import error in their code, etc.
 else:
     IMPORT_ERROR = ""
 
-st.set_page_config(page_title="ReelVerse", page_icon="🎞️", layout="centered")
+st.set_page_config(page_title="YOMI", page_icon="🎞️", layout="centered")
 
 st.markdown(
     """
@@ -36,7 +36,7 @@ st.markdown(
 )
 
 GREETING = (
-    "Hi! Ask me about anime or manga, movies or series, or books and "
+    "Hi, I'm YOMI! Ask me about anime or manga, movies or series, or books and "
     "webnovels. I can also recommend something based on what you like."
 )
 EXAMPLES = [
@@ -233,7 +233,7 @@ with st.sidebar:
             st.caption("Not loaded.")
 
 # ---------- main ----------
-st.title("ReelVerse")
+st.title("YOMI")
 st.markdown(
     '<p class="rv-sub">One chatbot for anime and manga, movies and series, and books.</p>',
     unsafe_allow_html=True,
