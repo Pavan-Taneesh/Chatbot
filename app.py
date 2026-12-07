@@ -139,6 +139,17 @@ def wl_add():
     if rec:
         wl.set_status(rec, st.session_state.get("wl_add_status", "Want"))
 
+def wl_add_custom(title: str, list_name: str, status: str):
+    title = " ".join((title or "").split())
+    if not title or list_name not in wl.LISTS:
+        return
+    # if it is really in the dataset, use that record instead of making a custom one
+    rec = next(
+        (r for r in (titles or []) if r["title"].lower() == title.lower() and wl.list_of(r) == list_name),
+        None,
+    ) or wl.custom_record(title, list_name)
+    wl.set_status(rec, status)
+
 def ask_bot(message: str) -> str:
     """Call the chatbot and always return a displayable string."""
     if handle_message is None:
@@ -194,6 +205,8 @@ with st.sidebar:
                     # status is part of the widget key so the box follows changes made in chat
                     wkey = f"wl_st_{k}_{e['status']}"
                     st.markdown(f"**{e['title']}**")
+                    if e.get("custom"):
+                        st.caption("not in dataset")
                     c_status, c_del = st.columns([4, 1])
                     c_status.selectbox(
                         "Status", wl.STATUSES, index=wl.STATUSES.index(e["status"]),
@@ -213,7 +226,15 @@ with st.sidebar:
             st.button("Add to watchlist", use_container_width=True, on_click=wl_add)
         else:
             st.caption("No titles in this list in the dataset.")
-
+        st.markdown("**Add a title not in the dataset**")
+        with st.form("wl_custom_form", clear_on_submit=True):
+            c_title = st.text_input("Title", placeholder="e.g. Dune")
+            c_list = st.selectbox("List", wl.LISTS, format_func=wl.LIST_LABELS.get)
+            c_status = st.selectbox("Status", wl.STATUSES)
+            c_submit = st.form_submit_button("Add custom title", use_container_width=True)
+        if c_submit:
+            wl_add_custom(c_title, c_list, c_status)
+            st.rerun()
     st.divider()
     st.header("Try asking")
     for i, example in enumerate(EXAMPLES):

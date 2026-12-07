@@ -49,8 +49,33 @@ check("show lists titles", "Death Note" in cmd("show my watchlist", titles))
 check("show filter anime", "1984" not in cmd("show my anime list", titles))
 check("show filter dropped", "Pink" in cmd("show my dropped list", titles) and "1984" not in cmd("show my dropped list", titles))
 check("odyssey book via hint", cmd("add the book The Odyssey to my watchlist", titles) and status_of("The Odyssey", "literature") == "Want")
-check("unknown title", "could not find" in cmd("add Zzzqq Nonexistent to my watchlist", titles))
+# titles that are not in the dataset (custom titles)
+before = len(wl.entries())
+check("unknown title asks for type", "what it is" in cmd("add Zzzqq Nonexistent to my watchlist", titles) and len(wl.entries()) == before)
+check("custom add with type", "not in dataset" in cmd("add Zzzqq Nonexistent to my watchlist as a book", titles) and status_of("Zzzqq Nonexistent") == "Want")
+check("custom saved as book list", any(e["list"] == "book" and e["custom"] for e in wl.entries() if e["title"] == "Zzzqq Nonexistent"))
+check("custom statement w/ type", cmd("I finished Qwerty Saga as a series", titles) and status_of("Qwerty Saga") == "Completed")
+check("custom update by name", cmd("Qwerty Saga dropped", titles) and status_of("Qwerty Saga") == "Dropped")
+check("custom statement no type asks", "what it is" in cmd("I finished Atomic Habits", titles) and status_of("Atomic Habits") is None)
+check("custom reading hint -> book", cmd("I finished reading Atomic Habits", titles) and status_of("Atomic Habits") == "Completed")
+check("ordinary chat not hijacked", cmd("I finished my homework", titles) is None and cmd("I read a lot of books", titles) is None)
+check("custom in prompt context", "Qwerty Saga" in wl.prompt_context())
+check("custom remove", "Removed" in cmd("remove Qwerty Saga from my watchlist", titles) and status_of("Qwerty Saga") is None)
 
+# status phrasings
+for phrase, expected in [
+    ("Death Note completed", "Completed"), ("watched Death Note", "Completed"),
+    ("move Death Note to completed", "Completed"), ("mark Death Note completed", "Completed"),
+    ("I'm not watching Death Note anymore", "Dropped"), ("I gave up Death Note", "Dropped"),
+    ("not interested in Death Note", "Dropped"), ("I don't want to watch Death Note", "Dropped"),
+    ("I began Death Note", "Currently"), ("I'm halfway through Death Note", "Currently"),
+    ("I'm binging Death Note", "Currently"), ("currently watching Death Note", "Currently"),
+]:
+    cmd(phrase, titles)
+    check(f"phrase: {phrase}", status_of("Death Note") == expected)
+cmd("I finished Death Note", titles)  # reset for the tests below
+check("question not hijacked", cmd("Is Death Note completed?", titles) is None)
+check("tell me about not hijacked", cmd("Tell me about Death Note, I watched it", titles) is None)
 # must NOT be hijacked
 check("question not a command", cmd("What is 1984 about?", titles) is None)
 check("reco not a command", cmd("I finished Death Note, suggest something similar", titles) is None)

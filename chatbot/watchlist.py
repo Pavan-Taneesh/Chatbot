@@ -23,6 +23,11 @@ STATUS_LABELS = {
 # Never recommend these again.
 SKIP_STATUSES = {"Completed", "Dropped"}
 
+LIST_DOMAIN = {
+    "movie": "movies_series", "series": "movies_series",
+    "anime": "anime_manga", "manga": "anime_manga", "book": "literature",
+}
+
 _DOMAIN_DEFAULT = {"movies_series": "movie", "anime_manga": "anime", "literature": "book"}
 _FORMAT_ALIAS = {"webnovel": "book", "light novel": "book", "novel": "book", "tv": "series"}
 
@@ -34,6 +39,10 @@ def list_of(rec: dict) -> str:
     if fmt in LISTS:
         return fmt
     return _DOMAIN_DEFAULT.get(rec.get("domain", ""), "movie")
+
+def custom_record(title: str, list_name: str) -> dict:
+    """A title that is not in the dataset. Same shape as a dataset record."""
+    return {"title": title, "domain": LIST_DOMAIN[list_name], "format": list_name, "custom": True}
 
 
 def _key(title: str, domain: str) -> str:
@@ -78,6 +87,7 @@ def set_status(rec: dict, status: str) -> bool:
         "title": rec["title"],
         "domain": rec["domain"],
         "list": list_of(rec),
+        "custom": bool(rec.get("custom")),
         "status": status,
         "updated": time.time(),
     }
