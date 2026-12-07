@@ -56,11 +56,13 @@ _PREP = re.compile(r"\b(?:to|on|in|into|as)\b", re.IGNORECASE)
 
 # ---------- type words (for titles that are not in the dataset) ----------
 _TYPE_MAP = {
-    "movie": "movie", "film": "movie", "series": "series", "tv series": "series",
-    "tv show": "series", "show": "series", "anime": "anime", "manga": "manga",
     "book": "book", "novel": "book", "webnovel": "book", "web novel": "book",
+    "web series": "series", "manhwa": "manga", "light novel": "book",
 }
-_TYPE_ALT = "movie|film|tv series|tv show|series|show|anime|manga|webnovel|web novel|novel|book"
+_TYPE_ALT = (
+    "movie|film|tv series|tv show|web series|series|show|anime|manhwa|manga"
+    "|webnovel|web novel|light novel|novel|book"
+)
 _AS_TYPE = re.compile(rf"\s*\bas\s+(?:a|an|the)?\s*({_TYPE_ALT})\b", re.IGNORECASE)
 _LEAD_TYPE = re.compile(rf"^(?:the|a|an) ({_TYPE_ALT}) (.+)$")          # lowercase only
 _TRAIL_TYPE = re.compile(r"^(.+?) (movie|film|series|anime|manga|novel|book)$")  # lowercase only
@@ -75,6 +77,7 @@ _STOP_START = {
 # (kind, regex). kind: add / mark / verb / suffix. Title is the group "t".
 _PATTERNS = [
     ("add", r"^(?:please\s+)?(?:add|put|save|include)\s+(?P<t>.+?)\s+(?:to|on|in|into)\s+(?:my\s+)?(?:[\w-]+\s+){0,2}(?:watch ?list|list)\b.*$"),
+    ("add", r"^(?:please\s+)?(?:add|save)\s+(?P<t>.+)$"),
     ("mark", r"^(?:mark|move|set|change|update|switch)\s+(?P<t>.+?)(?:\s+status)?\s+(?:as|to)\s+.+$"),
     ("mark", r"^mark\s+(?P<t>.+?)\s+(?:completed|complete|finished|dropped|watching|reading|done)$"),
     ("remove", r"^(?:remove|delete|take|clear)\s+(?P<t>.+?)\s+(?:from|off|out of)\s+.+$"),
@@ -92,6 +95,27 @@ _PATTERNS = [
     ("suffix", r"^(?P<t>.+?)\s+(?:is\s+|was\s+)?(?:completed|finished|dropped|done|watching|reading|in progress)$"),
 ]
 _PATTERNS = [(k, re.compile(r, re.IGNORECASE)) for k, r in _PATTERNS]
+
+_BARE_TYPE = re.compile(
+    rf"^\s*(?:it'?s\s+|its\s+|it is\s+|that'?s\s+|as\s+)?(?:a\s+|an\s+|the\s+)?({_TYPE_ALT})\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _answer_to_type_question(message: str, history: list[dict] | None) -> str | None:
+    """Bot asked 'what is it?' and user answered 'book' / 'as a book'. Rebuild the full command."""
+    if not history or len(history) < 2:
+        return None
+    last, before = history[-1], history[-2]
+    if last.get("role") != "assistant" or before.get("role") != "user":
+        return None
+    if "in my dataset, so I need to know what it is" not in last.get("content", ""):
+        return None
+    m = _BARE_TYPE.match(message.replace("\u2019", "'"))
+    if not m:
+        return None
+    orig = before.get("content", "").strip().rstrip(".!?,;")
+    return f"{orig} as a {m.group(1).lower()}"
 
 
 def _tail(message: str) -> str:
@@ -163,6 +187,7 @@ def _clean_title(raw: str) -> tuple[str, str | None, bool] | None:
     t = raw.strip()
     quoted = bool(re.match(r"^[\"'“‘].+[\"'”’]$", t))
     t = t.strip("\"'“”‘’ ").rstrip(".!,;:")
+    t = re.sub(r"\s+please$", "", t, flags=re.IGNORECASE)
     type_in = None
     m = _LEAD_TYPE.match(t)
     if m:
@@ -280,10 +305,13 @@ def _show(message: str) -> str:
     return "\n".join(lines)
 
 
-def handle_watchlist_command(message: str, titles: list[dict]) -> str | None:
+def handle_watchlist_command(message: str, titles: list[dict], history: list[dict] | None = None) -> str | None:
     msg = (message or "").strip().replace("\u2019", "'")  # curly apostrophe from phones
     if not msg:
         return None
+    full = _answer_to_type_question(msg, history)
+    if full:
+        return handle_watchlist_command(full, titles)
     type_hint, clean = _strip_type(msg)
 
     # Explicit commands that mention a list.
@@ -301,7 +329,17 @@ def handle_watchlist_command(message: str, titles: list[dict]) -> str | None:
             if rec:
                 return _set(rec, status)
             return _custom(clean, msg, type_hint, status) or _not_found()
-
+    # "add Dune" / "add Dune as a book": no list word. Needs a dataset title or an explicit type,
+    # so ordinary chat ("add some salt") is left alone.
+    if (not _HAS_LIST.search(msg) and re.match(r"^(?:please\s+)?(?:add|save)\s+\S", clean, re.IGNORECASE)
+            and "?" not in msg and not _RECO.search(msg)):
+        rec = _resolve(msg, titles, type_hint)
+        if rec:
+            return _set(rec, "Want")
+        if type_hint:
+            reply = _custom(clean, msg, type_hint, "Want")
+            if reply:
+                return reply
     if _MARK.search(msg) and "?" not in msg and not _RECO.search(msg):
         status = _status_in(_tail(clean)) or _status_in(clean)
         if status:

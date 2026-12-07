@@ -194,9 +194,15 @@ with st.sidebar:
 
     st.divider()
     with st.expander("📚 My watchlist"):
-        tabs = st.tabs([wl.LIST_LABELS[n] for n in wl.LISTS])
-        for name, tab in zip(wl.LISTS, tabs):
-            with tab:
+        if "wl_goto" in st.session_state:
+            st.session_state.wl_view = st.session_state.pop("wl_goto")
+        view = st.radio(
+            "List", wl.LISTS, format_func=wl.LIST_LABELS.get, key="wl_view",
+            horizontal=True, label_visibility="collapsed",
+        )
+        for name in [view]:
+            if True:
+                items = wl.entries(name)
                 items = wl.entries(name)
                 if not items:
                     st.caption("Nothing here yet.")
@@ -282,8 +288,13 @@ if user_text is not None:
             st.markdown(user_text)
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
+                t0 = time.time()
                 reply = ask_bot(user_text)
             st.markdown(reply)
+        # jump the watchlist view to the list the chat command just touched
+        newest = wl.entries()
+        if newest and newest[0].get("updated", 0) >= t0:
+            st.session_state.wl_goto = newest[0]["list"]
         # Save after the call so `history` above excludes the current message.
         st.session_state.messages.append({"role": "user", "content": user_text})
         st.session_state.messages.append({"role": "assistant", "content": reply})

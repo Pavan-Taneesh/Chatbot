@@ -52,7 +52,7 @@ def handle_message(message: str, history: list[dict], spoiler_level: str = "off"
 
         # watchlist commands are answered locally, no AI call
         try:
-            reply = handle_watchlist_command(message, titles)
+            reply = handle_watchlist_command(message, titles, history)
         except Exception as e:
             print(f"[controller] watchlist command error: {e}")
             reply = None

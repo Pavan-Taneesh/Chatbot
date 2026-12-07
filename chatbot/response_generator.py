@@ -26,6 +26,7 @@ Rules:
 - Fields in the records (format, year, author, director, studio, language, premise) are dataset facts. Use them without any label. Any fact not in the records (cast, awards, plot details beyond the premise) must be labeled "(general knowledge)".
 - If a USER WATCHLIST block is present, it is the user's own list, not dataset facts. Never recommend a title they marked Completed or Dropped, including (general knowledge) picks. A title marked Want or Currently may be mentioned as already on their list.
 - Every title you name that is NOT in DATASET RECORDS must carry "(general knowledge)", including a "you might also like" closing line. Closing suggestions should come from DATASET RECORDS when possible.
+- You CANNOT add, remove or change watchlist entries. Never say you added, saved or updated a title. If the user seems to want that, tell them to type: add <title> to my watchlist as a <movie/series/anime/manga/book>.
 - Do not greet ("Hey there!", "Hello!") after the first message of a conversation."""
 
 SPOILER_RULES = {
