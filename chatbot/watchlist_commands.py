@@ -2,8 +2,13 @@
 
 handle_watchlist_command(message, titles) returns a reply string, or None when
 the message is not a watchlist command (the normal bot then answers).
+
+Titles in the dataset are matched by name. Titles that are NOT in the dataset
+can still be tracked as custom titles; the user must say what kind they are
+("as a book", "as a series", ...).
 """
 import re
+import string
 
 from chatbot import watchlist as wl
 from chatbot.dataset import find_named_title
@@ -16,7 +21,8 @@ _RECO = re.compile(
 _HAS_LIST = re.compile(r"watch ?list|\blist\b", re.IGNORECASE)
 
 _REMOVE = re.compile(r"\b(?:remove|delete|take|clear)\b", re.IGNORECASE)
-_MARK = re.compile(r"\bmark\b.*\bas\b", re.IGNORECASE)
+_MARK = re.compile(r"\b(?:mark|move|set|change|update|switch)\b", re.IGNORECASE)
+_INFO = re.compile(r"^\s*(?:tell|explain|what|who|how|why|when|where|describe|give|is|are|does|do|can)\b", re.IGNORECASE)
 _ADD = re.compile(r"\b(?:add|put|save|include)\b", re.IGNORECASE)
 _SHOW = re.compile(
     r"\b(?:show|view|see|display|open|check|what'?s|whats|what is|what are)\b.*(?:watch ?list|\blist\b)"
@@ -25,15 +31,21 @@ _SHOW = re.compile(
     re.IGNORECASE,
 )
 
-_DROPPED = re.compile(r"\b(?:dropped|quit|gave up on|abandoned|stopped (?:watching|reading))\b", re.IGNORECASE)
+_DROPPED = re.compile(
+    r"\b(?:dropped|dropping|quit|abandoned|gave up(?: on)?|not interested in|no longer (?:watching|reading|watch|read)"
+    r"|stopped (?:watching|reading)|(?:i'?m|i am) not (?:watching|reading)"
+    r"|(?:don'?t|do not) want to (?:watch|read)|not into)\b",
+    re.IGNORECASE,
+)
 _COMPLETED = re.compile(
     r"\bi(?:'ve| have)?\s+(?:just\s+|already\s+)?(?:finished|completed|watched|read|seen)\b"
     r"|\bdone with\b|\bfinished\b",
     re.IGNORECASE,
 )
 _CURRENT = re.compile(
-    r"\bi(?:'m| am)\s+(?:currently\s+|now\s+)?(?:watching|reading)\b"
-    r"|\bcurrently (?:watching|reading)\b|\b(?:i\s+)?(?:just\s+)?started (?:watching|reading)\b",
+    r"\bi(?:'m| am)\s+(?:currently\s+|now\s+)?(?:watching|reading|binging|binge[- ]watching)\b"
+    r"|\bcurrently (?:watching|reading)\b|\b(?:i\s+)?(?:just\s+)?(?:started|began)(?:\s+(?:watching|reading))?\b"
+    r"|\b(?:halfway|midway|partway) (?:through|in)\b|\bin the middle of\b",
     re.IGNORECASE,
 )
 _WANT = re.compile(
@@ -41,6 +53,45 @@ _WANT = re.compile(
 )
 
 _PREP = re.compile(r"\b(?:to|on|in|into|as)\b", re.IGNORECASE)
+
+# ---------- type words (for titles that are not in the dataset) ----------
+_TYPE_MAP = {
+    "movie": "movie", "film": "movie", "series": "series", "tv series": "series",
+    "tv show": "series", "show": "series", "anime": "anime", "manga": "manga",
+    "book": "book", "novel": "book", "webnovel": "book", "web novel": "book",
+}
+_TYPE_ALT = "movie|film|tv series|tv show|series|show|anime|manga|webnovel|web novel|novel|book"
+_AS_TYPE = re.compile(rf"\s*\bas\s+(?:a|an|the)?\s*({_TYPE_ALT})\b", re.IGNORECASE)
+_LEAD_TYPE = re.compile(rf"^(?:the|a|an) ({_TYPE_ALT}) (.+)$")          # lowercase only
+_TRAIL_TYPE = re.compile(r"^(.+?) (movie|film|series|anime|manga|novel|book)$")  # lowercase only
+_DOMAIN_LIST = {"literature": "book", "anime_manga": "anime", "movies_series": "movie"}
+
+_STOP_START = {
+    "a", "an", "some", "many", "much", "all", "more", "too", "so", "this", "that", "these", "those",
+    "my", "your", "his", "her", "their", "our", "it", "them", "one", "something", "everything",
+    "anything", "lots", "lot", "few", "any", "nothing", "again", "yesterday", "today", "tonight",
+}
+
+# (kind, regex). kind: add / mark / verb / suffix. Title is the group "t".
+_PATTERNS = [
+    ("add", r"^(?:please\s+)?(?:add|put|save|include)\s+(?P<t>.+?)\s+(?:to|on|in|into)\s+(?:my\s+)?(?:[\w-]+\s+){0,2}(?:watch ?list|list)\b.*$"),
+    ("mark", r"^(?:mark|move|set|change|update|switch)\s+(?P<t>.+?)(?:\s+status)?\s+(?:as|to)\s+.+$"),
+    ("mark", r"^mark\s+(?P<t>.+?)\s+(?:completed|complete|finished|dropped|watching|reading|done)$"),
+    ("remove", r"^(?:remove|delete|take|clear)\s+(?P<t>.+?)\s+(?:from|off|out of)\s+.+$"),
+    ("verb", r"^(?:i(?:'ve| have)?\s+)?(?:just\s+|already\s+)?(?:finished|completed|watched|read|seen)(?:\s+(?:watching|reading))?\s+(?P<t>.+)$"),
+    ("verb", r"^(?:i\s+)?(?:dropped|dropping|quit|abandoned|gave up(?: on)?|stopped (?:watching|reading))\s+(?P<t>.+)$"),
+    ("verb", r"^i(?:'m| am)\s+(?:currently\s+|now\s+)?(?:not\s+)?(?:watching|reading|binging)\s+(?P<t>.+?)(?:\s+anymore)?$"),
+    ("verb", r"^(?:i\s+)?(?:just\s+)?(?:started|began)(?:\s+(?:watching|reading))?\s+(?P<t>.+)$"),
+    ("verb", r"^(?:currently\s+)?(?:watching|reading)\s+(?P<t>.+)$"),
+    ("verb", r"^i\s+(?:want|wanna|plan|would like|'d like)\s+to\s+(?:watch|read|see)\s+(?P<t>.+)$"),
+    ("verb", r"^i\s+(?:don'?t|do not)\s+want\s+to\s+(?:watch|read)\s+(?P<t>.+)$"),
+    ("verb", r"^i(?:'m| am)\s+(?:halfway|midway|partway)\s+through\s+(?P<t>.+)$"),
+    ("verb", r"^i(?:'m| am)\s+in the middle of\s+(?P<t>.+)$"),
+    ("verb", r"^i\s+no longer\s+(?:watch|read)\s+(?P<t>.+)$"),
+    ("verb", r"^not interested in\s+(?P<t>.+)$"),
+    ("suffix", r"^(?P<t>.+?)\s+(?:is\s+|was\s+)?(?:completed|finished|dropped|done|watching|reading|in progress)$"),
+]
+_PATTERNS = [(k, re.compile(r, re.IGNORECASE)) for k, r in _PATTERNS]
 
 
 def _tail(message: str) -> str:
@@ -51,23 +102,122 @@ def _tail(message: str) -> str:
 
 def _status_in(text: str) -> str | None:
     t = text.lower()
+    if _DROPPED.search(t):
+        return "Dropped"
     if re.search(r"complet|finish|\bdone\b|watched|\bread\b|\bseen\b", t):
         return "Completed"
     if re.search(r"drop|quit|abandon", t):
         return "Dropped"
-    if re.search(r"current|watching|reading|in progress|started", t):
+    if re.search(r"current|watching|reading|in progress|started|began|binging|halfway|midway|middle of", t):
         return "Currently"
     if re.search(r"\bwant\b|plan|to watch|to read|later|\bwatch ?list\b", t):
         return "Want"
     return None
 
 
-def _find(message: str, titles: list[dict]) -> dict | None:
-    return find_named_title(message, titles, detect_domain(message, []))
+# ---------- finding the title ----------
+def _strip_type(msg: str) -> tuple[str | None, str]:
+    """'add Dune to my watchlist as a book' -> ('book', 'add Dune to my watchlist')."""
+    m = _AS_TYPE.search(msg)
+    if not m:
+        return None, msg
+    return _TYPE_MAP[m.group(1).lower()], (msg[:m.start()] + msg[m.end():]).strip()
+
+
+def _find(message: str, titles: list[dict], type_hint: str | None = None) -> dict | None:
+    hint = detect_domain(message, [])
+    if hint == "unknown" and type_hint:
+        hint = wl.LIST_DOMAIN[type_hint]
+    return find_named_title(message, titles, hint)
+
+
+def _find_in_watchlist(message: str) -> dict | None:
+    """A custom title the user already saved, named in the message."""
+    best = None
+    for e in wl.entries():
+        pattern = rf"(?<![A-Za-z0-9]){re.escape(e['title'])}(?![A-Za-z0-9])"
+        if re.search(pattern, message, re.IGNORECASE):
+            if best is None or len(e["title"]) > len(best["title"]):
+                best = e
+    if not best:
+        return None
+    return {"title": best["title"], "domain": best["domain"], "format": best["list"],
+            "custom": bool(best.get("custom"))}
+
+
+def _resolve(message: str, titles: list[dict], type_hint: str | None) -> dict | None:
+    return _find(message, titles, type_hint) or _find_in_watchlist(message)
+
+
+def _extract(clean: str) -> tuple[str, str] | None:
+    text = clean.strip().rstrip(".!?,;")
+    for kind, pattern in _PATTERNS:
+        m = pattern.match(text)
+        if m:
+            return m.group("t"), kind
+    return None
+
+
+def _clean_title(raw: str) -> tuple[str, str | None, bool] | None:
+    """Returns (title, type found inside title, looks like a title) or None."""
+    t = raw.strip()
+    quoted = bool(re.match(r"^[\"'“‘].+[\"'”’]$", t))
+    t = t.strip("\"'“”‘’ ").rstrip(".!,;:")
+    type_in = None
+    m = _LEAD_TYPE.match(t)
+    if m:
+        type_in, t = _TYPE_MAP[m.group(1)], m.group(2)
+    else:
+        m = _TRAIL_TYPE.match(t)
+        if m:
+            t, type_in = m.group(1), _TYPE_MAP[m.group(2)]
+    words = t.split()
+    if not words or len(words) > 8 or words[0].lower() in _STOP_START:
+        return None
+    looks = quoted or words[0][0].isupper()
+    if t == t.lower():
+        t = string.capwords(t)
+    return t, type_in, looks
+
+
+def _custom(clean: str, msg: str, type_hint: str | None, status: str) -> str | None:
+    """Handle a title that is not in the dataset. Returns a reply, or None to stay quiet."""
+    found = _extract(clean)
+    if not found:
+        return None
+    raw, kind = found
+    if kind == "remove":
+        return None
+    parsed = _clean_title(raw)
+    if not parsed:
+        return None
+    title, type_in, looks = parsed
+
+    # statements like "I finished Dune" need a capitalised title or an explicit type,
+    # so ordinary chat ("I finished my homework") is left alone
+    if kind == "verb" and not (looks or type_hint or type_in):
+        return None
+
+    list_name = type_hint or type_in
+    if not list_name and kind in ("add", "mark", "verb"):
+        list_name = _DOMAIN_LIST.get(detect_domain(msg, []))
+        if kind == "verb" and not looks:
+            list_name = None
+    if not list_name:
+        if kind in ("add", "mark", "verb"):
+            example = msg.strip().rstrip(".!")
+            return (
+                f"I do not have **{title}** in my dataset, so I need to know what it is. "
+                f"Add the type to your message, for example: *\"{example} as a series\"*. "
+                "Types: movie, series, anime, manga, book."
+            )
+        return None
+    return _set(wl.custom_record(title, list_name), status)
 
 
 def _describe(rec: dict) -> str:
-    return f"**{rec['title']}** ({wl.list_of(rec)})"
+    extra = ", not in dataset" if rec.get("custom") else ""
+    return f"**{rec['title']}** ({wl.list_of(rec)}{extra})"
 
 
 def _set(rec: dict, status: str) -> str:
@@ -83,8 +233,8 @@ def _set(rec: dict, status: str) -> str:
 
 def _not_found() -> str:
     return (
-        "I could not find that title in my dataset, so I cannot add it. "
-        "Check the spelling, or pick it in the sidebar under My watchlist."
+        "I could not work out which title you mean. Try: "
+        "*add Dune to my watchlist as a book*."
     )
 
 
@@ -131,42 +281,59 @@ def _show(message: str) -> str:
 
 
 def handle_watchlist_command(message: str, titles: list[dict]) -> str | None:
-    msg = (message or "").strip()
+    msg = (message or "").strip().replace("\u2019", "'")  # curly apostrophe from phones
     if not msg:
         return None
+    type_hint, clean = _strip_type(msg)
 
     # Explicit commands that mention a list.
     if _HAS_LIST.search(msg):
         if _REMOVE.search(msg):
-            rec = _find(msg, titles)
+            rec = _resolve(msg, titles, type_hint)
             if not rec:
-                return _not_found()
+                return "I could not find that title on your watchlist."
             if wl.remove(rec):
                 return f"Removed {_describe(rec)} from your watchlist."
             return f"{_describe(rec)} is not on your watchlist."
         if _ADD.search(msg):
-            rec = _find(msg, titles)
-            if not rec:
-                return _not_found()
-            return _set(rec, _status_in(_tail(msg)) or "Want")
+            status = _status_in(_tail(clean)) or "Want"
+            rec = _resolve(msg, titles, type_hint)
+            if rec:
+                return _set(rec, status)
+            return _custom(clean, msg, type_hint, status) or _not_found()
 
-    if _MARK.search(msg):
-        status = _status_in(_tail(msg))
+    if _MARK.search(msg) and "?" not in msg and not _RECO.search(msg):
+        status = _status_in(_tail(clean)) or _status_in(clean)
         if status:
-            rec = _find(msg, titles)
-            return _set(rec, status) if rec else _not_found()
+            rec = _resolve(msg, titles, type_hint)
+            if rec:
+                return _set(rec, status)
+            reply = _custom(clean, msg, type_hint, status)
+            if reply:
+                return reply
 
     if _SHOW.search(msg) and not _RECO.search(msg):
         return _show(msg)
 
     # Plain statements ("I finished Dune"). Skip questions and recommendation requests.
-    if "?" in msg or _RECO.search(msg):
+    if "?" in msg or _RECO.search(msg) or _INFO.search(msg):
         return None
     for pattern, status in (
         (_DROPPED, "Dropped"), (_COMPLETED, "Completed"),
         (_CURRENT, "Currently"), (_WANT, "Want"),
     ):
-        if pattern.search(msg):
-            rec = _find(msg, titles)
-            return _set(rec, status) if rec else None
+        if pattern.search(clean):
+            rec = _resolve(msg, titles, type_hint)
+            if rec:
+                return _set(rec, status)
+            return _custom(clean, msg, type_hint, status)
+
+    # Short message with a title and a status word: "Death Note completed", "watched Dune"
+    if len(msg.split()) <= 10:
+        status = _status_in(clean)
+        if status:
+            rec = _resolve(msg, titles, type_hint)
+            if rec:
+                return _set(rec, status)
+            return _custom(clean, msg, type_hint, status)
     return None
