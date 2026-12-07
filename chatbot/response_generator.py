@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
 
 SYSTEM_PROMPT = """You are YOMI, a friendly entertainment assistant covering three areas:
 anime/manga, movies/series, and literature (books/webnovels).
@@ -112,10 +113,28 @@ def _call_gemini(prompt: str, api_key: str) -> str:
     )
     return (resp.text or "").strip()
 
+def _call_nvidia(prompt: str, api_key: str) -> str:
+    from openai import OpenAI
+
+    client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=api_key, timeout=30)
+    resp = client.chat.completions.create(
+        model=NVIDIA_MODEL,
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.4,
+        max_tokens=2000,
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
+    choice = resp.choices[0]
+    print(f"[nvidia] finish={choice.finish_reason} content_len={len(choice.message.content or '')} usage={resp.usage.completion_tokens}")
+    return (choice.message.content or "").strip()
 
 def generate_response(message: str, domain: str, records: list[dict], history: list[dict], spoiler_level: str = "off", watchlist_note: str = "") -> str:
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
+    nv_key = os.getenv("NVIDIA_API_KEY")
+    gem_key = os.getenv("GEMINI_API_KEY")
+    if not nv_key and not gem_key:
         return _fallback(domain, records)
 
     spoiler = SPOILER_RULES.get(spoiler_level, "")
@@ -127,9 +146,19 @@ def generate_response(message: str, domain: str, records: list[dict], history: l
         + (f"{spoiler}\n\n" if spoiler else "")
         + f"USER MESSAGE: {message}"
     )
-    try:
-        answer = _call_gemini(prompt, api_key)
-        return answer or _fallback(domain, records)
-    except Exception as e:
-        print(f"[response_generator] AI call failed: {e}")
-        return _fallback(domain, records)
+    if nv_key:
+        try:
+            answer = _call_nvidia(prompt, nv_key)
+            if answer:
+                return answer
+            print("[response_generator] NVIDIA returned empty answer")
+        except Exception as e:
+            print(f"[response_generator] NVIDIA call failed: {e}")
+    if gem_key:
+        try:
+            answer = _call_gemini(prompt, gem_key)
+            if answer:
+                return answer
+        except Exception as e:
+            print(f"[response_generator] Gemini call failed: {e}")
+    return _fallback(domain, records)

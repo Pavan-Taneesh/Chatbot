@@ -32,7 +32,7 @@ _SHOW = re.compile(
 )
 
 _DROPPED = re.compile(
-    r"\b(?:dropped|dropping|quit|abandoned|gave up(?: on)?|not interested in|no longer (?:watching|reading|watch|read)"
+    r"\b(?:drop|dropped|dropping|quit|abandoned|gave up(?: on)?|not interested in|no longer (?:watching|reading|watch|read)"
     r"|stopped (?:watching|reading)|(?:i'?m|i am) not (?:watching|reading)"
     r"|(?:don'?t|do not) want to (?:watch|read)|not into)\b",
     re.IGNORECASE,
@@ -56,6 +56,8 @@ _PREP = re.compile(r"\b(?:to|on|in|into|as)\b", re.IGNORECASE)
 
 # ---------- type words (for titles that are not in the dataset) ----------
 _TYPE_MAP = {
+    "movie": "movie", "film": "movie", "series": "series", "tv series": "series",
+    "tv show": "series", "show": "series", "anime": "anime", "manga": "manga",
     "book": "book", "novel": "book", "webnovel": "book", "web novel": "book",
     "web series": "series", "manhwa": "manga", "light novel": "book",
 }
@@ -140,19 +142,40 @@ def _status_in(text: str) -> str | None:
 
 
 # ---------- finding the title ----------
-def _strip_type(msg: str) -> tuple[str | None, str]:
-    """'add Dune to my watchlist as a book' -> ('book', 'add Dune to my watchlist')."""
-    m = _AS_TYPE.search(msg)
-    if not m:
-        return None, msg
-    return _TYPE_MAP[m.group(1).lower()], (msg[:m.start()] + msg[m.end():]).strip()
+_STRIP_TYPE = [
+    re.compile(rf"\s*\b(?:as|to|into)\s+(?:a|an|the)?\s*({_TYPE_ALT})\b", re.IGNORECASE),
+    re.compile(
+        rf"[\s,;]*\b(?:it'?s|its|it is|this is|that'?s|that is)\s+(?:a|an|the)?\s*({_TYPE_ALT})\b",
+        re.IGNORECASE,
+    ),
+    re.compile(rf"\s*[\(\[]\s*({_TYPE_ALT})\s*[\)\]]", re.IGNORECASE),
+]
+_LIST_TYPE = re.compile(rf"\b({_TYPE_ALT})s?\s+(?:watch ?list|list)\b", re.IGNORECASE)
 
+
+def _norm_type(word: str) -> str:
+    w = word.lower().strip()
+    return _TYPE_MAP.get(w) or _TYPE_MAP[w.rstrip("s")]
+
+
+def _strip_type(msg: str) -> tuple[str | None, str]:
+    """'add Dune to my watchlist as a book' -> ('book', 'add Dune to my watchlist').
+    Also: "it's a series", "(manga)", "my anime watchlist"."""
+    for rx in _STRIP_TYPE:
+        m = rx.search(msg)
+        if m:
+            return _norm_type(m.group(1)), (msg[:m.start()] + msg[m.end():]).strip()
+    m = _LIST_TYPE.search(msg)
+    if m:
+        return _norm_type(m.group(1)), msg
+    return None, msg
 
 def _find(message: str, titles: list[dict], type_hint: str | None = None) -> dict | None:
-    hint = detect_domain(message, [])
-    if hint == "unknown" and type_hint:
-        hint = wl.LIST_DOMAIN[type_hint]
-    return find_named_title(message, titles, hint)
+    hint = wl.LIST_DOMAIN[type_hint] if type_hint else detect_domain(message, [])
+    rec = find_named_title(message, titles, hint)
+    if rec and type_hint and wl.list_of(rec) != type_hint:
+        return None  # user said a different type: trust user, save as custom title
+    return rec
 
 
 def _find_in_watchlist(message: str) -> dict | None:
@@ -223,11 +246,11 @@ def _custom(clean: str, msg: str, type_hint: str | None, status: str) -> str | N
     if kind == "verb" and not (looks or type_hint or type_in):
         return None
 
+    # only guess where the domain has ONE list (reading -> book). movie/series and
+    # anime/manga are ambiguous, so ask instead of guessing wrong
     list_name = type_hint or type_in
-    if not list_name and kind in ("add", "mark", "verb"):
-        list_name = _DOMAIN_LIST.get(detect_domain(msg, []))
-        if kind == "verb" and not looks:
-            list_name = None
+    if not list_name and kind in ("add", "mark", "verb") and detect_domain(msg, []) == "literature":
+        list_name = "book"
     if not list_name:
         if kind in ("add", "mark", "verb"):
             example = msg.strip().rstrip(".!")
@@ -304,6 +327,23 @@ def _show(message: str) -> str:
             lines.append(f"- {e['title']}: {e['status']}")
     return "\n".join(lines)
 
+_PRONOUN = re.compile(r"\b(?:it|that|this)\b", re.IGNORECASE)
+
+
+def _last_title(history: list[dict] | None, titles: list[dict]) -> str | None:
+    """Most recent title in chat: named by user, or in a bot 'Added/Moved/Removed **X**' reply."""
+    for m in reversed(history or []):
+        text = m.get("content", "")
+        if m.get("role") == "assistant":
+            b = re.match(r"\s*(?:Added|Moved|Removed)\s+\*\*(.+?)\*\*", text)
+            if not b:
+                continue
+            text = b.group(1)
+        rec = _resolve(text, titles, None)
+        if rec:
+            return rec["title"]
+    return None
+
 
 def handle_watchlist_command(message: str, titles: list[dict], history: list[dict] | None = None) -> str | None:
     msg = (message or "").strip().replace("\u2019", "'")  # curly apostrophe from phones
@@ -312,6 +352,10 @@ def handle_watchlist_command(message: str, titles: list[dict], history: list[dic
     full = _answer_to_type_question(msg, history)
     if full:
         return handle_watchlist_command(full, titles)
+    if history and _PRONOUN.search(msg) and not _resolve(msg, titles, None):
+        last = _last_title(history, titles)
+        if last:
+            msg = _PRONOUN.sub(last, msg, count=1)
     type_hint, clean = _strip_type(msg)
 
     # Explicit commands that mention a list.

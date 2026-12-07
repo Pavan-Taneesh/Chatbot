@@ -1,4 +1,5 @@
 import re
+import traceback
 
 from chatbot import watchlist
 from chatbot.watchlist_commands import handle_watchlist_command
@@ -54,7 +55,8 @@ def handle_message(message: str, history: list[dict], spoiler_level: str = "off"
         try:
             reply = handle_watchlist_command(message, titles, history)
         except Exception as e:
-            print(f"[controller] watchlist command error: {e}")
+            print(f"[controller] watchlist command error: {e!r}")
+            traceback.print_exc()
             reply = None
         if reply:
             return reply
