@@ -1,57 +1,159 @@
-"""YOMI - Streamlit chat UI (Member 2) with saved chat history."""
+"""YOMI - Streamlit chat UI with saved chat history."""
 import json
+import random
 import time
 import uuid
 from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
 from chatbot import watchlist as wl
 from chatbot.dataset import load_titles, DATASET_PATH
-from chatbot.dataset import load_titles, DATASET_PATH
 
-# Use Member 1's real controller if it exists; otherwise fall back to the stub
-# so the UI can always be built and demoed.
 try:
     from chatbot.controller import handle_message
-    USING_STUB = getattr(handle_message, "is_stub", False)
-except Exception as exc:  # missing file, import error in their code, etc.
+except Exception as exc:  # missing file or import error in the controller
     handle_message = None
-    USING_STUB = False
     IMPORT_ERROR = str(exc)
 else:
     IMPORT_ERROR = ""
 
-st.set_page_config(page_title="YOMI", page_icon="🎞️", layout="centered")
-
-st.markdown(
-    """
-    <style>
-      .block-container { max-width: 760px; padding-top: 2rem; }
-      .rv-sub { color: #5b6075; margin-top: -0.6rem; margin-bottom: 1.2rem; }
-    </style>
-    """,
-    unsafe_allow_html=True,
+st.set_page_config(
+    page_title="YOMI - what to watch and read next",
+    page_icon="🎞️",
+    layout="centered",
 )
+
+PALETTE = dict(
+    BG="#14161A", SURF="#1C1F25", SIDE="#181B20", LINE="#2C3038",
+    TEXT="#E4E6EB", MUTED="#9AA0AB", ACC="#4FB3AB", ACCTXT="#0B1F1E",
+)
+
+CSS_TEMPLATE = """
+:root { --r-ctl: 12px; --r-card: 16px; }
+.block-container { max-width: 860px; padding-top: 3rem; }
+[data-testid="stSidebar"] { background: %SIDE%; border-right: 1px solid %LINE%; }
+[data-testid="stSidebar"] .block-container { padding-top: 1rem; }
+
+/* header: enters once on load */
+.yomi-head { display: flex; align-items: center; gap: 0.8rem; animation: yomi-in 0.5s ease-out both; }
+.yomi-mark { width: 42px; height: 42px; border-radius: 11px; background: %ACC%; position: relative; flex: none; }
+.yomi-mark::after { content: ""; position: absolute; left: 16px; top: 12px;
+  border-left: 14px solid %ACCTXT%; border-top: 9px solid transparent; border-bottom: 9px solid transparent; }
+.yomi-word { font-size: 2.7rem; font-weight: 800; letter-spacing: 0.12em; line-height: 1; color: %ACC%; }
+.yomi-tag { font-size: 1.2rem; font-weight: 500; color: %TEXT%; margin: 0.6rem 0 0.15rem 0;
+  animation: yomi-in 0.5s ease-out 0.08s both; }
+.yomi-fact { font-size: 0.92rem; color: %MUTED%; margin: 0 0 1.6rem 0;
+  animation: yomi-in 0.5s ease-out 0.16s both; }
+@keyframes yomi-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* chat bubbles: one radius; user bubbles tinted with the accent */
+[data-testid="stChatMessage"] { background: %SURF%; border: 1px solid %LINE%;
+  border-radius: var(--r-card); padding: 0.9rem 1.1rem; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+  background: color-mix(in srgb, %ACC% 12%, %SURF%);
+  border-color: color-mix(in srgb, %ACC% 30%, %LINE%); }
+[data-testid="stChatInput"] { background: %SURF%; border: 1px solid %LINE%; border-radius: var(--r-card);
+  min-height: 3.6rem; transition: border-color 0.12s ease, box-shadow 0.12s ease; }
+[data-testid="stChatInput"] textarea { background: transparent; color: %TEXT%;
+  padding: 1rem 1.2rem; box-shadow: none; }
+[data-testid="stChatInput"] textarea:focus,
+[data-testid="stChatInput"] textarea:focus-visible { outline: none; box-shadow: none; }
+[data-testid="stChatInput"]:focus-within { border-color: %ACC%;
+  box-shadow: 0 0 0 3px color-mix(in srgb, %ACC% 18%, transparent); }
+[data-testid="stBottom"] > div { padding-bottom: 1.4rem; }
+
+/* buttons: one shape, step on hover, press on click, 44px tap size */
+button[data-testid^="stBaseButton"] { border-radius: var(--r-ctl); min-height: 44px;
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease; }
+[data-testid="stBaseButton-secondary"] { background: %SURF%; border: 1px solid %LINE%; color: %TEXT%; }
+[data-testid="stBaseButton-secondary"]:hover { border-color: %ACC%; color: %TEXT%; transform: translateY(-1px); }
+[data-testid="stBaseButton-secondary"]:active { transform: translateY(1px) scale(0.98); }
+[data-testid="stBaseButton-tertiary"] { color: %TEXT%; }
+[data-testid="stBaseButton-tertiary"]:hover { background: color-mix(in srgb, %TEXT% 8%, transparent); color: %TEXT%; }
+[data-testid="stBaseButton-primary"] { background: %ACC%; border: 1px solid %ACC%; color: %ACCTXT%; }
+[data-testid="stBaseButton-primary"] p { color: %ACCTXT%; }
+[data-testid="stBaseButton-primary"]:hover { filter: brightness(1.08); color: %ACCTXT%; }
+
+/* sidebar chat rows: left aligned, one line; delete buttons centred and quiet */
+[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"],
+[data-testid="stSidebar"] [data-testid="stBaseButton-primary"] { justify-content: flex-start; }
+[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"] p,
+[data-testid="stSidebar"] [data-testid="stBaseButton-primary"] p {
+  text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-testid="stSidebar"] [class*="st-key-del_"] button,
+[data-testid="stSidebar"] [class*="st-key-wl_del_"] button { justify-content: center; color: %MUTED%; }
+
+/* tabs */
+[data-baseweb="tab-highlight"] { background-color: %ACC%; }
+button[role="tab"][aria-selected="true"] { color: %ACC%; }
+
+/* welcome cards: equal height, lift 2px on hover */
+[class*="st-key-welcome_card"] { background: %SURF%; border: 1px solid %LINE%; border-radius: var(--r-card);
+  padding: 1rem; transition: transform 0.15s ease, border-color 0.15s ease; }
+[class*="st-key-welcome_card"]:hover { transform: translateY(-2px); border-color: %ACC%; }
+[class*="st-key-welcome_card"] button { background: transparent; justify-content: flex-start; min-height: 5rem; }
+[class*="st-key-welcome_card"] button p { text-align: left; }
+
+/* keyboard focus */
+button:focus-visible, input:focus-visible, textarea:focus-visible, [role="tab"]:focus-visible {
+  outline: 2px solid %ACC%; outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+"""
+
+
+def build_css() -> str:
+    out = CSS_TEMPLATE
+    for key, val in PALETTE.items():
+        out = out.replace(f"%{key}%", val)
+    return out
+
+
+st.markdown(f"<style>{build_css()}</style>", unsafe_allow_html=True)
 
 GREETING = (
     "Hi, I'm YOMI! Ask me about anime or manga, movies or series, or books and "
     "webnovels. I can also recommend something based on what you like."
 )
-EXAMPLES = [
-    "Tell me about Attack on Titan",
-    "Recommend a thriller movie",
-    "What is 1984 about?",
-    "Something similar to Death Note, but less violent",
-    "Show my watchlist",
-    "Recommend something dark and mysterious",
+WELCOME_CARDS = [
+    ("Anime and manga", [
+        "Tell me about Attack on Titan",
+        "Something similar to Death Note, but less violent",
+    ]),
+    ("Movies and series", [
+        "Recommend a thriller movie",
+        "Recommend something dark and mysterious",
+    ]),
+    ("Books and more", [
+        "What is 1984 about?",
+        "Show my watchlist",
+    ]),
 ]
+LOADING_TEXTS = [
+    "Searching the library...",
+    "Flipping through the archives...",
+    "Rewinding the tape...",
+]
+USER_AVATAR = "🙂"
+BOT_AVATAR = "🎞️"
+AVATARS = {"user": USER_AVATAR, "assistant": BOT_AVATAR}
+
+# Start of the plain-text replies the backend gives when the AI is unavailable.
+# Lowercase. Verify against chatbot/ (see grep in the instructions).
+FALLBACK_MARKERS = ("here is what i found in my dataset", "i couldn't find a match")
+FALLBACK_NOTE = "Answered from the dataset only. The AI may be busy or unavailable."
 
 CHATS_PATH = Path(__file__).resolve().parent / "data" / "chats.json"
 MAX_CHATS = 50
 
 SPOILER_LEVELS = {"Off": "off", "Light": "light", "Strict": "strict"}
+SPOILER_LABELS = {
+    "Off": "Off",
+    "Light": "Light (no twists)",
+    "Strict": "Strict (premise only)",
+}
+
 
 # ---------- data ----------
 @st.cache_data(show_spinner=False)
@@ -63,7 +165,7 @@ titles, data_error = None, ""
 try:
     titles = get_titles()
 except FileNotFoundError:
-    data_error = f"Dataset not found at `{DATASET_PATH}`. Ask Member 3 for titles.csv."
+    data_error = f"Dataset file not found at `{DATASET_PATH}`. Check that data/titles.csv exists."
 except Exception as exc:
     data_error = f"Could not read the dataset: {exc}"
 
@@ -121,6 +223,7 @@ def delete_chat(chat_id: str):
     if st.session_state.current_id == chat_id:
         reset_chat()
 
+
 # ---------- watchlist callbacks ----------
 def wl_change_status(entry_key: str, widget_key: str):
     wl.set_status_by_key(entry_key, st.session_state[widget_key])
@@ -139,6 +242,7 @@ def wl_add():
     if rec:
         wl.set_status(rec, st.session_state.get("wl_add_status", "Want"))
 
+
 def wl_add_custom(title: str, list_name: str, status: str):
     title = " ".join((title or "").split())
     if not title or list_name not in wl.LISTS:
@@ -150,12 +254,14 @@ def wl_add_custom(title: str, list_name: str, status: str):
     ) or wl.custom_record(title, list_name)
     wl.set_status(rec, status)
 
+
+# ---------- chat helpers ----------
 def ask_bot(message: str) -> str:
     """Call the chatbot and always return a displayable string."""
     if handle_message is None:
         return f"The chatbot module could not be loaded: `{IMPORT_ERROR}`"
-    # history = everything before this message, as [{"role", "content"}, ...]
-    history = [dict(m) for m in st.session_state.messages]
+    # history = everything before this message; only role and content go to the bot
+    history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.messages]
     try:
         level = SPOILER_LEVELS.get(st.session_state.get("spoiler_ui", "Off"), "off")
         answer = handle_message(message, history, spoiler_level=level)
@@ -168,59 +274,73 @@ def ask_bot(message: str) -> str:
     return answer or "I couldn't come up with an answer. Try rephrasing your question."
 
 
+def is_fallback(reply: str) -> bool:
+    return (reply or "").strip().lower().startswith(FALLBACK_MARKERS)
+
+
+def render_message(m: dict):
+    with st.chat_message(m["role"], avatar=AVATARS.get(m["role"])):
+        st.markdown(m["content"])
+        if m.get("fallback"):
+            st.caption(FALLBACK_NOTE)
+
+
 # ---------- sidebar ----------
 with st.sidebar:
-    st.button("➕ New chat", use_container_width=True, on_click=reset_chat)
+    tab_chats, tab_wl, tab_settings = st.tabs(["💬 Chats", "📚 Watchlist", "⚙️ Settings"])
 
-    st.subheader("Recent chats")
-    ordered = sorted(
-        st.session_state.chats.items(),
-        key=lambda kv: kv[1].get("updated", 0),
-        reverse=True,
-    )
-    if not ordered:
-        st.caption("No saved chats yet.")
-    for cid, chat in ordered:
-        col_open, col_del = st.columns([5, 1])
-        col_open.button(
-            chat.get("title", "Chat"),
-            key=f"open_{cid}",
-            use_container_width=True,
-            type="primary" if cid == st.session_state.current_id else "secondary",
-            on_click=open_chat,
-            args=(cid,),
+    # --- Chats ---
+    with tab_chats:
+        st.button("Start a new chat", key="new_chat_side", use_container_width=True, on_click=reset_chat)
+        ordered = sorted(
+            st.session_state.chats.items(),
+            key=lambda kv: kv[1].get("updated", 0),
+            reverse=True,
         )
-        col_del.button("✕", key=f"del_{cid}", help="Delete chat", on_click=delete_chat, args=(cid,))
+        if not ordered:
+            st.caption("No saved chats yet.")
+        else:
+            st.caption(f"{len(ordered)} saved chats")
+        for cid, chat in ordered:
+            col_open, col_del = st.columns([5, 1])
+            col_open.button(
+                chat.get("title", "Chat"),
+                key=f"open_{cid}",
+                use_container_width=True,
+                type="primary" if cid == st.session_state.current_id else "tertiary",
+                on_click=open_chat,
+                args=(cid,),
+            )
+            col_del.button("✕", key=f"del_{cid}", help="Delete chat", type="tertiary", on_click=delete_chat, args=(cid,))
 
-    st.divider()
-    with st.expander("📚 My watchlist"):
+    # --- Watchlist ---
+    with tab_wl:
         if "wl_goto" in st.session_state:
             st.session_state.wl_view = st.session_state.pop("wl_goto")
         view = st.radio(
             "List", wl.LISTS, format_func=wl.LIST_LABELS.get, key="wl_view",
             horizontal=True, label_visibility="collapsed",
         )
-        for name in [view]:
-            if True:
-                items = wl.entries(name)
-                items = wl.entries(name)
-                if not items:
-                    st.caption("Nothing here yet.")
-                for e in items:
-                    k = wl.entry_key(e)
-                    # status is part of the widget key so the box follows changes made in chat
-                    wkey = f"wl_st_{k}_{e['status']}"
-                    st.markdown(f"**{e['title']}**")
-                    if e.get("custom"):
-                        st.caption("not in dataset")
-                    c_status, c_del = st.columns([4, 1])
-                    c_status.selectbox(
-                        "Status", wl.STATUSES, index=wl.STATUSES.index(e["status"]),
-                        key=wkey, label_visibility="collapsed",
-                        on_change=wl_change_status, args=(k, wkey),
-                    )
-                    c_del.button("✕", key=f"wl_del_{k}_{e['status']}", help="Remove",
-                                 on_click=wl_remove, args=(k,))
+        items = wl.entries(view)
+        if not items:
+            st.caption("Nothing here yet.")
+        for e in items:
+            k = wl.entry_key(e)
+            # status is part of the widget key so the box follows changes made in chat
+            wkey = f"wl_st_{k}_{e['status']}"
+            st.markdown(f"**{e['title']}**")
+            if e.get("custom"):
+                st.caption("not in dataset")
+            c_status, c_del = st.columns([4, 1])
+            c_status.selectbox(
+                "Status", wl.STATUSES, index=wl.STATUSES.index(e["status"]),
+                key=wkey, label_visibility="collapsed",
+                on_change=wl_change_status, args=(k, wkey),
+            )
+            c_del.button("✕", key=f"wl_del_{k}_{e['status']}", help="Remove", type="tertiary",
+                         on_click=wl_remove, args=(k,))
+
+        st.divider()
         st.markdown("**Add a title**")
         add_list = st.selectbox(
             "List", wl.LISTS, format_func=wl.LIST_LABELS.get, key="wl_add_list",
@@ -241,41 +361,68 @@ with st.sidebar:
         if c_submit:
             wl_add_custom(c_title, c_list, c_status)
             st.rerun()
-    st.divider()
-    st.header("Try asking")
-    for i, example in enumerate(EXAMPLES):
-        if st.button(example, key=f"ex{i}", use_container_width=True):
-            st.session_state.pending = example
-    st.selectbox(
-        "Spoiler mode",
-        list(SPOILER_LEVELS),
-        key="spoiler_ui",
-        help="Best effort. Not a guarantee.",
-    )  
-    with st.expander("Dataset used by the bot"):
-        if titles is not None:
-            st.caption(f"{len(titles)} titles")
-            st.dataframe(pd.DataFrame(titles)[["title", "domain", "genre"]], hide_index=True)
-        else:
-            st.caption("Not loaded.")
 
-# ---------- main ----------
-st.title("YOMI")
+    # --- Settings ---
+    with tab_settings:
+        st.selectbox(
+            "Spoiler mode",
+            list(SPOILER_LEVELS),
+            format_func=SPOILER_LABELS.get,
+            key="spoiler_ui",
+            help="Best effort. Not a guarantee.",
+        )
+        st.caption("Off: no limits. Light: no twists or endings. Strict: premise only.")
+        st.divider()
+        st.markdown("**About**")
+        if titles is not None:
+            st.caption(f"{len(titles)} titles in the dataset.")
+        else:
+            st.caption("Dataset not loaded.")
+
+
+# ---------- main: header ----------
+fact = (
+    f'<p class="yomi-fact">{len(titles)} titles across anime, manga, movies, series and books.</p>'
+    if titles else ""
+)
 st.markdown(
-    '<p class="rv-sub">One chatbot for anime and manga, movies and series, and books.</p>',
+    '<div class="yomi-head"><div class="yomi-mark"></div>'
+    '<span class="yomi-word">YOMI</span></div>'
+    '<p class="yomi-tag">Find your next anime, movie, series or book.</p>' + fact,
     unsafe_allow_html=True,
 )
 
 if data_error:
     st.warning(data_error)
-if USING_STUB:
-    st.info("Running with a placeholder bot. Member 1's controller isn't connected yet.")
 
+# ---------- main: history ----------
 for m in st.session_state.messages:
-    with st.chat_message(m["role"]):
-        st.markdown(m["content"])
+    if m["content"] == GREETING:
+        continue
+    render_message(m)
 
-typed = st.chat_input("Ask about a title or request a recommendation")
+# ---------- main: welcome cards (only before the first user message) ----------
+welcome_slot = st.empty()
+has_user_msg = any(m["role"] == "user" for m in st.session_state.messages)
+if not has_user_msg:
+    with welcome_slot.container():
+        st.markdown("**Start with a question**")
+        cols = st.columns(len(WELCOME_CARDS))
+        for ci, (col, (label, prompts)) in enumerate(zip(cols, WELCOME_CARDS)):
+            with col:
+                with st.container(key=f"welcome_card_{ci}"):
+                    st.markdown(f"**{label}**")
+                    for pi, prompt in enumerate(prompts):
+                        if st.button(prompt, key=f"welcome_{ci}_{pi}", use_container_width=True):
+                            st.session_state.pending = prompt
+        st.caption(
+            "Say \"without spoilers\" for spoiler-free answers, "
+            "or \"add Dune to my watchlist\" to save a title."
+        )
+        st.caption("YOMI can make mistakes. Facts marked (general knowledge) may be wrong.")
+
+# ---------- main: input ----------
+typed = st.chat_input("Ask about a title or describe what you want to watch or read")
 user_text = typed if typed is not None else st.session_state.pending
 st.session_state.pending = None
 
@@ -284,20 +431,26 @@ if user_text is not None:
     if not user_text:
         st.toast("Type a question first.")
     else:
-        with st.chat_message("user"):
+        welcome_slot.empty()  # hide the cards as soon as a message is sent
+        with st.chat_message("user", avatar=USER_AVATAR):
             st.markdown(user_text)
-        with st.chat_message("assistant"):
-            with st.spinner("Thinking..."):
+        with st.chat_message("assistant", avatar=BOT_AVATAR):
+            with st.spinner(random.choice(LOADING_TEXTS)):
                 t0 = time.time()
                 reply = ask_bot(user_text)
+            fallback = is_fallback(reply)
             st.markdown(reply)
+            if fallback:
+                st.caption(FALLBACK_NOTE)
         # jump the watchlist view to the list the chat command just touched
         newest = wl.entries()
         if newest and newest[0].get("updated", 0) >= t0:
             st.session_state.wl_goto = newest[0]["list"]
         # Save after the call so `history` above excludes the current message.
         st.session_state.messages.append({"role": "user", "content": user_text})
-        st.session_state.messages.append({"role": "assistant", "content": reply})
+        st.session_state.messages.append(
+            {"role": "assistant", "content": reply, "fallback": fallback}
+        )
 
         # save this chat; first message creates it and names it
         cid = st.session_state.current_id
