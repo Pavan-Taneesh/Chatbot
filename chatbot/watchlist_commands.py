@@ -344,6 +344,116 @@ def _last_title(history: list[dict] | None, titles: list[dict]) -> str | None:
             return rec["title"]
     return None
 
+# ---------- ratings ----------
+_RATE_PHRASE = re.compile(
+    r"[\s,]*(?:\b(?:with|and|giving|at)\s+)?(?:(?:add|give|set|put)\s+)?(?:an?\s+)?"
+    r"(?:rating\s+(?:of\s+)?)?(?<![\w.])(\d+)\s*(?:/\s*5\s*)?(?:stars?|★)"
+    r"(?:\s+rating)?(?:\s+(?:to|for)\s+(?:it|this|that))?",
+    re.IGNORECASE,
+)
+_RATE_CMD = re.compile(
+    r"^\s*(?:please\s+)?rate\s+(?P<t>.+?)\s+(?:(?:as|at|with)\s+)?(?P<n>\d+)"
+    r"(?:\s*/\s*5)?\s*(?:stars?|★)?\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+_RATE_VERB = re.compile(
+    r"^\s*(?:please\s+)?(?:rate|add|give|set|put|mark|change|update"
+    r"|i(?:'ve| have)?\s+(?:rated|gave|finished|completed|watched|read|seen))\b",
+    re.IGNORECASE,
+)
+_NOT_RATING = re.compile(
+    r"^\s*(?:tell|explain|what|who|how|why|when|where|describe|is|are|does|do|can)\b",
+    re.IGNORECASE,
+)
+_STATUS_TAIL = re.compile(
+    r"\s*\b(?:to|as|into)\s+(?:my\s+|the\s+)?"
+    r"(completed|complete|finished|done|watched|read|dropped"
+    r"|currently(?:\s+(?:watching|reading))?|watching|reading"
+    r"|want(?:\s+to\s+(?:watch|read))?)(?:\s+list)?\s*$",
+    re.IGNORECASE,
+)
+_LIST_SUFFIX = re.compile(
+    r"\s+(?:in|on|to|into)\s+(?:my\s+|the\s+)?watch ?list\s*$", re.IGNORECASE
+)
+_TAIL_STATUS = {
+    "complete": "Completed", "completed": "Completed", "finished": "Completed",
+    "done": "Completed", "watched": "Completed", "read": "Completed",
+    "dropped": "Dropped", "currently": "Currently", "watching": "Currently",
+    "reading": "Currently", "want": "Want",
+}
+
+
+def _split_rating(msg: str) -> tuple[int | None, str]:
+    """'add X to completed with 5 stars' -> (5, 'add X to completed')."""
+    m = _RATE_CMD.match(msg)
+    if m:
+        return int(m.group("n")), m.group("t")
+    m = _RATE_PHRASE.search(msg)
+    if m:
+        return int(m.group(1)), (msg[:m.start()] + msg[m.end():]).strip()
+    return None, msg
+
+
+def _rating_command(msg: str, titles: list[dict]) -> str | None:
+    """Rating commands never fall through to the status code. Returns reply or None."""
+    if "?" in msg or _RECO.search(msg) or _NOT_RATING.match(msg):
+        return None
+    n, rest = _split_rating(msg)
+    if n is None:
+        return None
+    type_hint, clean = _strip_type(rest)
+    rec = _resolve(rest, titles, type_hint)
+    if not rec and not _RATE_VERB.match(msg):  # e.g. "show me 5 star movies"
+        return None
+    if not 1 <= n <= 5:
+        return "Ratings are 1 to 5. Nothing changed."
+    full_clean = clean
+    clean = _LIST_SUFFIX.sub("", clean).strip()
+    tail = _STATUS_TAIL.search(clean)
+    status = None
+    if tail:
+        status = _TAIL_STATUS[tail.group(1).lower().split()[0]]
+        clean = clean[:tail.start()].strip()
+    elif _COMPLETED.search(clean):
+        status = "Completed"
+
+    if rec is None:
+        if status is None:
+            return (
+                "I could not find that title on your watchlist. Add it first, for example: "
+                "*add Dune to completed with 5 stars as a book*."
+            )
+        if status != "Completed":
+            return "Ratings are for Completed titles only. Nothing changed."
+        src = clean if _extract(clean) else full_clean
+        reply = _custom(src, msg, type_hint, "Completed")
+        rec = _resolve(rest, titles, type_hint)
+        if not rec:  # _custom asked for the type, or could not parse
+            return reply or _not_found()
+        if not wl.set_rating(rec, n):
+            return "I could not save your watchlist. Check that the data folder is writable."
+        return f"Added {_describe(rec)} as **Completed** and rated it **{n}/5**."
+
+    cur = wl.get_status(rec)
+    if (status or cur) != "Completed":
+        if cur is None:
+            return (
+                f"{_describe(rec)} is not on your watchlist yet. "
+                f"Try: *add {rec['title']} to completed with {n} stars*."
+            )
+        return (
+            f"Ratings are for Completed titles only. {_describe(rec)} is "
+            f"**{wl.STATUS_LABELS[cur]}**, so nothing changed. "
+            f"Say *mark {rec['title']} as completed* first."
+        )
+    if cur != "Completed" and not wl.set_status(rec, "Completed"):
+        return "I could not save your watchlist. Check that the data folder is writable."
+    if not wl.set_rating(rec, n):
+        return "I could not save your watchlist. Check that the data folder is writable."
+    if cur != "Completed":
+        return f"Moved {_describe(rec)} to **Completed** and rated it **{n}/5**."
+    return f"Rated {_describe(rec)} **{n}/5**."
+
 
 def handle_watchlist_command(message: str, titles: list[dict], history: list[dict] | None = None) -> str | None:
     msg = (message or "").strip().replace("\u2019", "'")  # curly apostrophe from phones
@@ -356,6 +466,9 @@ def handle_watchlist_command(message: str, titles: list[dict], history: list[dic
         last = _last_title(history, titles)
         if last:
             msg = _PRONOUN.sub(last, msg, count=1)
+    reply = _rating_command(msg, titles)
+    if reply is not None:
+        return reply
     type_hint, clean = _strip_type(msg)
 
     # Explicit commands that mention a list.

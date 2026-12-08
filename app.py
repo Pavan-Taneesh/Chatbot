@@ -1,14 +1,20 @@
 """YOMI - Streamlit chat UI with saved chat history."""
 import json
+import re
 import random
 import time
 import uuid
 from pathlib import Path
+from rapidfuzz import fuzz
 
 import streamlit as st
+import csv, io
 
+from collections import Counter
 from chatbot import watchlist as wl
-from chatbot.dataset import load_titles, DATASET_PATH
+from chatbot import posters
+from chatbot.dataset import load_titles, DATASET_PATH, find_named_title
+from chatbot.domain_detector import detect_domain
 
 try:
     from chatbot.controller import handle_message
@@ -25,12 +31,15 @@ st.set_page_config(
 )
 
 PALETTE = dict(
-    BG="#14161A", SURF="#1C1F25", SIDE="#181B20", LINE="#2C3038",
-    TEXT="#E4E6EB", MUTED="#9AA0AB", ACC="#4FB3AB", ACCTXT="#0B1F1E",
+    BG="#03050A", GLOW="#0A2A66", SURF="#0B1424", SIDE="#060A13", LINE="#1D2B45",
+    TEXT="#E6EAF2", MUTED="#8F9BB3", ACC="#FF8A3D", ACCTXT="#1F0E02",
 )
 
 CSS_TEMPLATE = """
 :root { --r-ctl: 12px; --r-card: 16px; }
+.stApp { background: radial-gradient(ellipse at center, %GLOW% 0%, %BG% 100%) fixed; }
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stBottom"], [data-testid="stBottom"] > div { background: transparent; }
 .block-container { max-width: 860px; padding-top: 3rem; }
 [data-testid="stSidebar"] { background: %SIDE%; border-right: 1px solid %LINE%; }
 [data-testid="stSidebar"] .block-container { padding-top: 1rem; }
@@ -40,8 +49,8 @@ CSS_TEMPLATE = """
 .yomi-mark { width: 42px; height: 42px; border-radius: 11px; background: %ACC%; position: relative; flex: none; }
 .yomi-mark::after { content: ""; position: absolute; left: 16px; top: 12px;
   border-left: 14px solid %ACCTXT%; border-top: 9px solid transparent; border-bottom: 9px solid transparent; }
-.yomi-word { font-size: 2.7rem; font-weight: 800; letter-spacing: 0.12em; line-height: 1; color: %ACC%; }
-.yomi-tag { font-size: 1.2rem; font-weight: 500; color: %TEXT%; margin: 0.6rem 0 0.15rem 0;
+.yomi-word { font-size: 2.4rem; font-weight: 800; letter-spacing: 0.06em; line-height: 1; color: %TEXT%; }
+.yomi-tag { font-size: 1.1rem; font-weight: 400; color: %MUTED%; margin: 0.9rem 0 0.15rem 0;
   animation: yomi-in 0.5s ease-out 0.08s both; }
 .yomi-fact { font-size: 0.92rem; color: %MUTED%; margin: 0 0 1.6rem 0;
   animation: yomi-in 0.5s ease-out 0.16s both; }
@@ -229,6 +238,10 @@ def wl_change_status(entry_key: str, widget_key: str):
     wl.set_status_by_key(entry_key, st.session_state[widget_key])
 
 
+def wl_change_rating(entry_key: str, widget_key: str):
+    wl.set_rating_by_key(entry_key, st.session_state[widget_key])
+
+
 def wl_remove(entry_key: str):
     wl.remove_by_key(entry_key)
 
@@ -278,9 +291,122 @@ def is_fallback(reply: str) -> bool:
     return (reply or "").strip().lower().startswith(FALLBACK_MARKERS)
 
 
+POSTER_ASK = re.compile(
+    r"^\s*(?:tell me about|what(?:'s| is)|who(?:'s| is)|explain|describe|summari[sz]e)\b",
+    re.IGNORECASE,
+)
+POSTER_SKIP = re.compile(r"recommend|suggest|similar|like|\bbest\b|\bnext\b", re.IGNORECASE)
+CHAR_ASK = re.compile(
+    r"^\s*(?:who(?:'s| is)|tell me about|describe)\s+(.+?)\s+(?:in|from|of)\s+(.+?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+_TYPE_WORDS = {
+    "film": "movie", "movie": "movie", "series": "series", "show": "series",
+    "tv": "series", "anime": "anime", "manga": "manga", "book": "book", "novel": "book",
+}
+
+
+def _poster_guess(raw: str, full: str = "") -> str | None:
+    """Title not in dataset: try cover lookup across lists."""
+    kept, hint = [], ""
+    for w in re.sub(r"[^\w\s':&-]", " ", raw).split():
+        t = _TYPE_WORDS.get(w.lower())
+        if t:
+            hint = hint or t
+        else:
+            kept.append(w)
+    had_the = bool(kept) and (
+        kept[0].lower() == "the"
+        or bool(re.search(r"\bthe\s+" + re.escape(kept[0]) + r"\b", full, re.I))
+    )
+    while kept and kept[0].lower() in ("the", "a", "an"):
+        kept = kept[1:]
+    if not 1 <= len(kept) <= 6:
+        return None
+    name = " ".join(kept)
+    if not hint or hint == "anime":
+        img = posters.anime_first(name)
+        if img:
+            return img
+    if hint:
+        order = [hint]
+    else:
+         order = ["movie", "series", "anime", "manga", "book"]
+
+    def _try(nm: str) -> str | None:
+        for ln in order:
+            for n in (("The " + nm, nm) if had_the else (nm, "The " + nm)):
+                try:
+                    url = posters.get_poster(n, ln)
+                except Exception:
+                    continue
+                if url:
+                    return url
+        return None
+
+    url = _try(name)
+    if url:
+        return url
+    fixed = posters.spell_fix(name)  # typo: retry once with corrected spelling
+    if fixed.lower() != name.lower():
+        return _try(fixed)
+    return None
+
+def find_poster(user_text: str) -> str | None:
+    """Character image for 'who is X in Title'. Title cover for plain title questions."""
+    try:
+        cm = CHAR_ASK.match(user_text)
+        if cm:
+            char, ttl = cm.group(1).strip(), cm.group(2).strip()
+            rec = find_named_title(ttl, titles or [], detect_domain(ttl, []))
+            if rec:
+                return posters.get_character_image_any(char, rec["title"], wl.list_of(rec)) or None
+            return posters.get_character_image_any(char, ttl) or None
+
+        m = POSTER_ASK.match(user_text)
+        if not m or POSTER_SKIP.search(user_text):
+            return None
+        rec = find_named_title(user_text, titles or [], detect_domain(user_text, []))
+        tail = user_text[m.end():]
+        print("POSTER rec:", rec and rec["title"], flush=True)  # debug, remove later
+        if not rec:
+            return _poster_guess(posters.spell_fix(tail), user_text)
+        drop = {"the", "a", "an", "about", "is"}
+
+        def toks(s):
+            return [t for t in re.sub(r"[^\w\s]", " ", s.lower()).split() if t not in drop]
+        typed = " ".join(toks(tail))
+        if fuzz.ratio(typed, " ".join(toks(rec["title"]))) < 85:
+            return _poster_guess(posters.spell_fix(tail), user_text)  # was: return None
+        return posters.get_poster(rec["title"], wl.list_of(rec)) or None
+    except Exception as e:
+        print("POSTER ERR", repr(e), flush=True)
+        return None
+
+
+@st.cache_data(show_spinner=False, max_entries=200)
+def _img_bytes(url: str) -> bytes:
+    return posters.fetch_image_bytes(url)
+
+
+def show_body(text: str, poster: str | None):
+    if poster:
+        try:
+            img = _img_bytes(poster)
+        except Exception as e:
+            print("IMG ERR", repr(e), flush=True)
+            img = poster  # fall back to browser fetch
+        c_img, c_txt = st.columns([1, 4])
+        c_img.image(img, width="stretch")
+        c_txt.markdown(text)
+    else:
+        st.markdown(text)
+
+
 def render_message(m: dict):
     with st.chat_message(m["role"], avatar=AVATARS.get(m["role"])):
-        st.markdown(m["content"])
+        show_body(m["content"], m.get("poster"))
         if m.get("fallback"):
             st.caption(FALLBACK_NOTE)
 
@@ -321,6 +447,9 @@ with st.sidebar:
             "List", wl.LISTS, format_func=wl.LIST_LABELS.get, key="wl_view",
             horizontal=True, label_visibility="collapsed",
         )
+        all_items = wl.entries()
+        cnt = Counter(x["status"] for x in all_items)
+        st.caption(f"{cnt['Completed']} completed, {cnt['Currently']} currently, {cnt['Want']} want")
         items = wl.entries(view)
         if not items:
             st.caption("Nothing here yet.")
@@ -339,7 +468,16 @@ with st.sidebar:
             )
             c_del.button("✕", key=f"wl_del_{k}_{e['status']}", help="Remove", type="tertiary",
                          on_click=wl_remove, args=(k,))
-
+            if e["status"] == "Completed":
+                cur = e.get("rating")
+                opts = [None, 1, 2, 3, 4, 5]
+                rkey = f"wl_rt_{k}_{e['status']}_{cur}"
+                st.selectbox(
+                    "Rating", opts, index=opts.index(cur),
+                    format_func=lambda r: "No rating" if r is None else "★" * r,
+                    key=rkey, label_visibility="collapsed",
+                    on_change=wl_change_rating, args=(k, rkey),
+                )
         st.divider()
         st.markdown("**Add a title**")
         add_list = st.selectbox(
@@ -361,6 +499,19 @@ with st.sidebar:
         if c_submit:
             wl_add_custom(c_title, c_list, c_status)
             st.rerun()
+        st.divider()
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["title", "list", "status", "rating"])
+        for x in all_items:
+            w.writerow([x["title"], x.get("list", ""), x["status"], x.get("rating") or ""])
+        st.download_button(
+            "Download watchlist (CSV)",
+            data=buf.getvalue().encode("utf-8-sig"),
+            file_name="yomi_watchlist.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
 
     # --- Settings ---
     with tab_settings:
@@ -438,8 +589,9 @@ if user_text is not None:
             with st.spinner(random.choice(LOADING_TEXTS)):
                 t0 = time.time()
                 reply = ask_bot(user_text)
+                poster = find_poster(user_text)
             fallback = is_fallback(reply)
-            st.markdown(reply)
+            show_body(reply, poster)
             if fallback:
                 st.caption(FALLBACK_NOTE)
         # jump the watchlist view to the list the chat command just touched
@@ -449,9 +601,8 @@ if user_text is not None:
         # Save after the call so `history` above excludes the current message.
         st.session_state.messages.append({"role": "user", "content": user_text})
         st.session_state.messages.append(
-            {"role": "assistant", "content": reply, "fallback": fallback}
+            {"role": "assistant", "content": reply, "fallback": fallback, "poster": poster}
         )
-
         # save this chat; first message creates it and names it
         cid = st.session_state.current_id
         if cid is None:
