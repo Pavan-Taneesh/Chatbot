@@ -156,11 +156,10 @@ FALLBACK_NOTE = "Answered from the dataset only. The AI may be busy or unavailab
 CHATS_PATH = Path(__file__).resolve().parent / "data" / "chats.json"
 MAX_CHATS = 50
 
-SPOILER_LEVELS = {"Off": "off", "Light": "light", "Strict": "strict"}
+SPOILER_LEVELS = {"Off": "off", "On": "on"}
 SPOILER_LABELS = {
-    "Off": "Off",
-    "Light": "Light (no twists)",
-    "Strict": "Strict (premise only)",
+    "Off": "Off (spoilers allowed)",
+    "On": "On (spoiler-free)",
 }
 
 
@@ -277,6 +276,7 @@ def ask_bot(message: str) -> str:
     history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.messages]
     try:
         level = SPOILER_LEVELS.get(st.session_state.get("spoiler_ui", "Off"), "off")
+        print(f"[ui] spoiler_ui={st.session_state.get('spoiler_ui')!r} level={level!r}")
         answer = handle_message(message, history, spoiler_level=level)
     except Exception as exc:
         return (
@@ -522,7 +522,7 @@ with st.sidebar:
             key="spoiler_ui",
             help="Best effort. Not a guarantee.",
         )
-        st.caption("Off: no limits. Light: no twists or endings. Strict: premise only.")
+        st.caption("Off: no limits. On: premise only, no twists or endings.")
         st.divider()
         st.markdown("**About**")
         if titles is not None:

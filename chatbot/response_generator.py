@@ -31,23 +31,33 @@ Rules:
 - You CANNOT add, remove or change watchlist entries. Never say you added, saved or updated a title. If the user seems to want that, tell them to type: add <title> to my watchlist as a <movie/series/anime/manga/book>.
 - Do not greet ("Hey there!", "Hello!") after the first message of a conversation."""
 
+_NO_ECHO = ' Never mention this mode or say "spoiler mode". Just follow it.'
+
 SPOILER_RULES = {
-    "light": (
-        "SPOILER MODE: light. This overrides all other rules. Do not reveal twists, "
-        "deaths, endings, or hidden identities. Premise and setup only. Any "
-        "(general knowledge) pick must be title and genre only, with no plot details."
+    "off": (
+        "SPOILERS ALLOWED. If the user asks about plot, twists, character fates or the "
+        "ending, answer fully from general knowledge and write \"(general knowledge)\" "
+        "once. Add a one-line spoiler warning first only when you reveal a major twist "
+        "or the ending. When asked to tell about a title, add 2 to 3 sentences of "
+        "general knowledge after the record details: main characters, tone, and "
+        "reception. Include the ending only if the user asks for it. This overrides "
+        "the rule about not adding general-knowledge details."
+        + _NO_ECHO
     ),
-    "strict": (
-        "SPOILER MODE: strict. This overrides all other rules. Use ONLY the opening "
-        "premise from the DATASET RECORDS. Add no plot details from general knowledge. "
-        "Add no (general knowledge) picks. If the user asks about later events, say "
-        "you cannot discuss them in spoiler-free mode."
+    "on": (
+        "SPOILER LIMIT: on. This overrides all other rules. Reply in at most 2 "
+        "sentences. Use ONLY the premise field from DATASET RECORDS, restated closely. "
+        "Add no character names that the premise does not name. Add no general "
+        "knowledge, no extra picks, no closing suggestions. If the user asks about "
+        "later events, say you cannot discuss them at this spoiler level."
+        + _NO_ECHO
     ),
     "message": (
-        "SPOILER MODE: the user asked for a spoiler-free answer. This overrides all "
+        "SPOILER LIMIT: the user asked for a spoiler-free answer. This overrides all "
         "other rules. Obey the limit stated in their message (for example only up to "
         "Season 1). If no limit is stated, give the premise only. Never reveal twists, "
         "deaths, or endings beyond that limit. Add no (general knowledge) plot details."
+        + _NO_ECHO
     ),
 }
 
@@ -99,7 +109,7 @@ def _fallback(domain: str, records: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _call_gemini(prompt: str, api_key: str) -> str:
+def _call_gemini(prompt: str, api_key: str, system: str) -> str:
     from google import genai
     from google.genai import types
 
@@ -108,20 +118,20 @@ def _call_gemini(prompt: str, api_key: str) -> str:
         model=MODEL,
         contents=prompt,
         config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
+            system_instruction=system,
             temperature=0.4,
         ),
     )
     return (resp.text or "").strip()
 
-def _call_nvidia(prompt: str, api_key: str) -> str:
+def _call_nvidia(prompt: str, api_key: str, system: str) -> str:
     from openai import OpenAI
 
     client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=api_key, timeout=30)
     resp = client.chat.completions.create(
         model=NVIDIA_MODEL,
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ],
         temperature=0.4,
@@ -139,17 +149,18 @@ def generate_response(message: str, domain: str, records: list[dict], history: l
         return _fallback(domain, records)
 
     spoiler = SPOILER_RULES.get(spoiler_level, "")
+    print(f"[gen] level={spoiler_level!r} rule={'yes' if spoiler else 'none'}")    
+    system = SYSTEM_PROMPT + (f"\n\n{spoiler}" if spoiler else "")
     prompt = (
         f"DETECTED DOMAIN: {domain}\n\n"
         f"DATASET RECORDS:\n{_format_records(records)}\n\n"
         + (f"{watchlist_note}\n\n" if watchlist_note else "")
         + f"CONVERSATION SO FAR:\n{_format_history(history)}\n\n"
-        + (f"{spoiler}\n\n" if spoiler else "")
         + f"USER MESSAGE: {message}"
     )
     if nv_key:
         try:
-            answer = _call_nvidia(prompt, nv_key)
+            answer = _call_nvidia(prompt, nv_key, system)
             if answer:
                 return answer
             print("[response_generator] NVIDIA returned empty answer")
@@ -157,7 +168,7 @@ def generate_response(message: str, domain: str, records: list[dict], history: l
             print(f"[response_generator] NVIDIA call failed: {e}")
     if gem_key:
         try:
-            answer = _call_gemini(prompt, gem_key)
+            answer = _call_gemini(prompt, gem_key, system)
             if answer:
                 return answer
         except Exception as e:
