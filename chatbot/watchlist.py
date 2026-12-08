@@ -83,23 +83,27 @@ def set_status(rec: dict, status: str) -> bool:
     if status not in STATUSES:
         raise ValueError(f"bad status: {status}")
     data = _load()
-    data[_key(rec["title"], rec["domain"])] = {
+    key = _key(rec["title"], rec["domain"])
+    old = data.get(key, {})
+    data[key] = {
         "title": rec["title"],
         "domain": rec["domain"],
         "list": list_of(rec),
         "custom": bool(rec.get("custom")),
         "status": status,
         "updated": time.time(),
+        "rating": old.get("rating"),
     }
     return _save(data)
 
 
-def set_status_by_key(key: str, status: str) -> bool:
-    data = _load()
-    if key not in data or status not in STATUSES:
+def set_rating_by_key(key: str, rating) -> bool:
+    if rating is not None and rating not in (1, 2, 3, 4, 5):
         return False
-    data[key]["status"] = status
-    data[key]["updated"] = time.time()
+    data = _load()
+    if key not in data:
+        return False
+    data[key]["rating"] = rating
     return _save(data)
 
 
@@ -141,3 +145,17 @@ def prompt_context(max_per_status: int = 30) -> str:
     if not lines:
         return ""
     return "USER WATCHLIST (the user's own list):\n" + "\n".join(lines)
+
+def set_status_by_key(key: str, status: str) -> bool:
+    """Change status of a saved entry in place. Rating stays."""
+    if status not in STATUSES:
+        return False
+    data = _load()
+    if key not in data:
+        return False
+    data[key]["status"] = status
+    data[key]["updated"] = time.time()
+    return _save(data)
+
+def set_rating(rec: dict, rating) -> bool:
+    return set_rating_by_key(_key(rec["title"], rec["domain"]), rating)

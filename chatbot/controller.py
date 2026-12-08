@@ -17,6 +17,15 @@ _NO_SPOILER = re.compile(
 )
 
 
+_ABOUT_ASK = re.compile(
+    r"^\s*(?:tell me about|what is|what's|who is|who's|describe|explain)\s+\S", re.I
+)
+_REC_WORDS = re.compile(
+    r"\b(?:like|similar|recommend|suggest|something|anything|best|good|any|"
+    r"difference|vs|versus|than)\b", re.I
+)
+
+
 def _get_titles() -> list[dict]:
     global _TITLES
     if _TITLES is None:
@@ -64,7 +73,10 @@ def handle_message(message: str, history: list[dict], spoiler_level: str = "off"
         hint = detect_domain(message, [])  # message only, no history
         named = find_named_title(message, titles, hint)
         domain = named["domain"] if named else detect_domain(message, history)
-        records = search_titles(message, domain, titles, exclude=watchlist.skip_keys())
+        if not named and _ABOUT_ASK.match(message) and not _REC_WORDS.search(message):
+            records = []  # asked about one title not in dataset: no unrelated records
+        else:
+            records = search_titles(message, domain, titles, exclude=watchlist.skip_keys(), named=named)
         level = _spoiler_level(message, spoiler_level)
         return generate_response(
             message, domain, records, history, level,

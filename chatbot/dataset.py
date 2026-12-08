@@ -1,6 +1,9 @@
 import re
 from pathlib import Path
 
+import unicodedata
+from rapidfuzz import fuzz
+
 import pandas as pd
 
 DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "titles.csv"
@@ -38,6 +41,24 @@ def _contains_title(msg: str, title: str) -> bool:
     return re.search(pattern, msg) is not None
 
 
+def _norm(text: str) -> str:
+    # lowercase, strip accents and punctuation: "Spider-Man: No Way Home" -> "spider man no way home"
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def _fuzzy_score(msg_words: list[str], title: str) -> int:
+    t = _norm(title)
+    n = len(t.split())
+    best = 0
+    for size in {max(1, n - 1), n, n + 1}:
+        for i in range(len(msg_words) - size + 1):
+            chunk = " ".join(msg_words[i:i + size])
+            best = max(best, fuzz.ratio(chunk, t))
+    return int(best)
+
+
 def _is_seed_title(msg: str, title: str) -> bool:
     # "like Pink", "similar to Pink": title is a seed, not an answer
     pattern = (
@@ -54,6 +75,7 @@ def search_titles(
     titles: list[dict],
     limit: int = 5,
     exclude: set[tuple[str, str]] | None = None,
+    named: dict | None = None,
 ) -> list[dict]:
     # exclude: (title, domain) pairs to skip (finished or dropped), unless user names them
     msg = (message or "").lower()
@@ -97,12 +119,27 @@ def search_titles(
 
 def find_named_title(message: str, titles: list[dict], preferred_domain: str = "unknown") -> dict | None:
     msg = (message or "").lower()
+
+    # 1. exact match first (old behavior)
     hits = [rec for rec in titles if _contains_title(msg, rec["title"])]
-    if not hits:
+    if hits:
+        preferred = [r for r in hits if r["domain"] == preferred_domain]
+        if preferred:
+            hits = preferred
+        return max(hits, key=lambda r: len(r["title"]))
+
+    # 2. fuzzy match: typo tolerant
+    words = _norm(msg).split()
+    scored = []
+    for rec in titles:
+        t = _norm(rec["title"])
+        if len(t) < 5:
+            continue  # short titles ("It", "Up") must match exactly, or fuzzy gives false hits
+        threshold = 88 if len(t) < 8 else 85
+        s = _fuzzy_score(words, rec["title"])
+        if s >= threshold:
+            scored.append((s, rec["domain"] == preferred_domain, len(t), rec))
+    if not scored:
         return None
-    # same title in two domains ("The Odyssey"): use domain hint like "book"
-    preferred = [r for r in hits if r["domain"] == preferred_domain]
-    if preferred:
-        hits = preferred
-    # prefer the longest title: "Death Note" over a shorter title inside it
-    return max(hits, key=lambda r: len(r["title"]))
+    scored.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    return scored[0][3]
