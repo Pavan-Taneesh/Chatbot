@@ -54,16 +54,38 @@ def spell_fix(text: str) -> str:
     except Exception:
         return text
 
+def _tmdb(title: str, kind: str, year: str = "") -> str:
+    """TMDB poster URL, or "" on miss. Raises on network failure."""
+    key = os.getenv("TMDB_API_KEY", "")
+    if not key:
+        raise RuntimeError("no TMDB key")
+    path, ykey, tkey = (
+        ("movie", "primary_release_year", "title") if kind == "movie"
+        else ("tv", "first_air_date_year", "name")
+    )
+    url = f"https://api.themoviedb.org/3/search/{path}?api_key={key}&query={urllib.parse.quote(title)}"
+    if year:
+        url += f"&{ykey}={year}"
+    res = [r for r in (_get_json(url).get("results") or []) if r.get("poster_path")]
+    if not res:
+        return ""
+    want = title.strip().lower()
+    exact = [r for r in res if (r.get(tkey) or "").lower() == want]
+    best = max(exact or res, key=lambda r: r.get("popularity", 0))
+    return "https://image.tmdb.org/t/p/w500" + best["poster_path"]
 
-def _fetch(title: str, list_name: str) -> str:
+
+def _fetch(title: str, list_name: str, year: str = "") -> str:
     """Return image URL, or "" when the source has none. Raises on network failure."""
     q = urllib.parse.quote(title)
     if list_name in ("movie", "series"):
-        key = os.getenv("OMDB_API_KEY", "")
+        if os.getenv("TMDB_API_KEY"):
+            return _tmdb(title, list_name, year)
+        key = os.getenv("OMDB_API_KEY", "")        
         if not key:
             raise RuntimeError("no OMDB key")
         kind = "movie" if list_name == "movie" else "series"
-        d = _get_json(f"https://www.omdbapi.com/?t={q}&type={kind}&apikey={key}")
+        d = _get_json(f"https://www.omdbapi.com/?t={q}&type={kind}{'&y=' + year if year else ''}&apikey={key}")
         p = d.get("Poster", "")
         return p if p.startswith("http") else ""
     if list_name in ("anime", "manga"):
@@ -84,14 +106,14 @@ def _fetch(title: str, list_name: str) -> str:
     return ""
 
 
-def get_poster(title: str, list_name: str) -> str:
+def get_poster(title: str, list_name: str, year: str = "") -> str:
     """Image URL or "". Misses are cached too. Network errors are not."""
-    key = f"{list_name}|{title.lower()}"
+    key = f"{list_name}|{title.lower()}" + (f"|{year}" if year else "")
     cache = _load()
     if key in cache:
         return cache[key]
     try:
-        url = _fetch(title, list_name)
+        url = _fetch(title, list_name, year)
     except Exception:
         return ""
     cache[key] = url
@@ -230,3 +252,89 @@ def anime_first(name: str, kind: str = "ANIME") -> str:
     cache[key] = url
     _save(cache)
     return url
+
+_LANGS = {
+    "tamil": "ta", "hindi": "hi", "telugu": "te", "malayalam": "ml", "kannada": "kn",
+    "korean": "ko", "japanese": "ja", "french": "fr", "spanish": "es",
+}
+_LANG_NAMES = {v: k.title() for k, v in _LANGS.items()}
+_LANG_NAMES["en"] = "English"
+_ABOUT_PREFIX = re.compile(
+    r"^\s*(?:tell me about|what is|what's|who is|who's|describe|explain|summari[sz]e)\s+", re.I
+)
+
+
+def parse_title_query(message: str) -> tuple[str, str, str]:
+    """'tell me about the tamil movie Leo 2023' -> ('the Leo', 'ta', '2023')."""
+    text = _ABOUT_PREFIX.sub("", message or "").strip(" ?.!")
+    m = re.search(r"\b((?:19|20)\d{2})\b", text)
+    year = m.group(1) if m else ""
+    text = re.sub(r"\breleased(?:\s+in)?\b", " ", text, flags=re.I)
+    text = re.sub(r"\b(?:19|20)\d{2}\b", " ", text)
+    words, lang = [], ""
+    for w in re.sub(r"[^\w\s':&-]", " ", text).split():
+        lw = w.lower()
+        if lw in _LANGS:
+            lang = lang or _LANGS[lw]
+        elif lw not in ("movie", "film", "series", "show", "tv"):
+            words.append(w)
+    return " ".join(words), lang, year
+
+
+def _tmdb_lookup(name: str, lang: str, year: str, key: str):
+    base = "https://api.themoviedb.org/3"
+    q = urllib.parse.quote(name)
+    found = _get_json(f"{base}/search/multi?api_key={key}&query={q}").get("results") or []
+    res = [r for r in found if r.get("media_type") in ("movie", "tv")]
+
+    def title_of(r):
+        return r.get("title") or r.get("name") or ""
+
+    def year_of(r):
+        return (r.get("release_date") or r.get("first_air_date") or "")[:4]
+
+    res = [r for r in res if fuzz.ratio(title_of(r).lower(), name.lower()) >= 85]
+    if lang:
+        res = [r for r in res if r.get("original_language") == lang]
+    if year:
+        res = [r for r in res if year_of(r) == year] or res
+    if not res:
+        return None
+    best = max(res, key=lambda r: r.get("popularity", 0))
+    kind = best["media_type"]
+    d = _get_json(f"{base}/{kind}/{best['id']}?api_key={key}&append_to_response=credits")
+    credits = d.get("credits") or {}
+    if kind == "movie":
+        creator = ", ".join(c["name"] for c in (credits.get("crew") or []) if c.get("job") == "Director")
+    else:
+        creator = ", ".join(c["name"] for c in (d.get("created_by") or [])[:2])
+    code = best.get("original_language", "")
+    return {
+        "title": title_of(best),
+        "kind": "movie" if kind == "movie" else "series",
+        "year": year_of(best),
+        "language": _LANG_NAMES.get(code, code),
+        "genres": ", ".join(g["name"] for g in d.get("genres") or []),
+        "creator": creator,
+        "cast": ", ".join(c["name"] for c in (credits.get("cast") or [])[:3]),
+        "overview": best.get("overview") or d.get("overview") or "",
+        "poster": ("https://image.tmdb.org/t/p/w500" + best["poster_path"]) if best.get("poster_path") else "",
+    }
+
+
+def tmdb_info(name: str, lang: str = "", year: str = ""):
+    """Movie or series facts from TMDB, or None. Cached on disk. Never raises."""
+    key = os.getenv("TMDB_API_KEY", "")
+    if not key or not (name or "").strip():
+        return None
+    ck = f"tmdbinfo|{name.lower()}|{lang}|{year}"
+    cache = _load()
+    if ck in cache:
+        return cache[ck] or None
+    try:
+        info = _tmdb_lookup(name, lang, year, key)
+    except Exception:
+        return None
+    cache[ck] = info or ""
+    _save(cache)
+    return info

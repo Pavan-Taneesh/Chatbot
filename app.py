@@ -156,12 +156,6 @@ FALLBACK_NOTE = "Answered from the dataset only. The AI may be busy or unavailab
 CHATS_PATH = Path(__file__).resolve().parent / "data" / "chats.json"
 MAX_CHATS = 50
 
-SPOILER_LEVELS = {"Off": "off", "On": "on"}
-SPOILER_LABELS = {
-    "Off": "Off (spoilers allowed)",
-    "On": "On (spoiler-free)",
-}
-
 
 # ---------- data ----------
 @st.cache_data(show_spinner=False)
@@ -275,9 +269,7 @@ def ask_bot(message: str) -> str:
     # history = everything before this message; only role and content go to the bot
     history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.messages]
     try:
-        level = SPOILER_LEVELS.get(st.session_state.get("spoiler_ui", "Off"), "off")
-        print(f"[ui] spoiler_ui={st.session_state.get('spoiler_ui')!r} level={level!r}")
-        answer = handle_message(message, history, spoiler_level=level)
+        answer = handle_message(message, history)
     except Exception as exc:
         return (
             "Something went wrong while generating the answer "
@@ -307,7 +299,7 @@ _TYPE_WORDS = {
 }
 
 
-def _poster_guess(raw: str, full: str = "") -> str | None:
+def _poster_guess(raw: str, full: str = "", year: str = "") -> str | None:
     """Title not in dataset: try cover lookup across lists."""
     kept, hint = [], ""
     for w in re.sub(r"[^\w\s':&-]", " ", raw).split():
@@ -325,7 +317,7 @@ def _poster_guess(raw: str, full: str = "") -> str | None:
     if not 1 <= len(kept) <= 6:
         return None
     name = " ".join(kept)
-    if not hint or hint == "anime":
+    if hint == "anime":
         img = posters.anime_first(name)
         if img:
             return img
@@ -338,7 +330,7 @@ def _poster_guess(raw: str, full: str = "") -> str | None:
         for ln in order:
             for n in (("The " + nm, nm) if had_the else (nm, "The " + nm)):
                 try:
-                    url = posters.get_poster(n, ln)
+                    url = posters.get_poster(n, ln, year if ln in ("movie", "series") else "")
                 except Exception:
                     continue
                 if url:
@@ -353,10 +345,12 @@ def _poster_guess(raw: str, full: str = "") -> str | None:
         return _try(fixed)
     return None
 
-def find_poster(user_text: str) -> str | None:
+def find_poster(user_text: str, reply: str = "") -> str | None:
     """Character image for 'who is X in Title'. Title cover for plain title questions."""
     try:
-        cm = CHAR_ASK.match(user_text)
+        ym = re.search(r"\b((?:19|20)\d{2})\b", reply or "") 
+        year = ym.group(1) if ym else ""
+        cm = CHAR_ASK.match(user_text)        
         if cm:
             char, ttl = cm.group(1).strip(), cm.group(2).strip()
             rec = find_named_title(ttl, titles or [], detect_domain(ttl, []))
@@ -371,7 +365,7 @@ def find_poster(user_text: str) -> str | None:
         tail = user_text[m.end():]
         print("POSTER rec:", rec and rec["title"], flush=True)  # debug, remove later
         if not rec:
-            return _poster_guess(posters.spell_fix(tail), user_text)
+            return _poster_guess(posters.spell_fix(tail), user_text, year)
         drop = {"the", "a", "an", "about", "is"}
 
         def toks(s):
@@ -413,7 +407,7 @@ def render_message(m: dict):
 
 # ---------- sidebar ----------
 with st.sidebar:
-    tab_chats, tab_wl, tab_settings = st.tabs(["💬 Chats", "📚 Watchlist", "⚙️ Settings"])
+    tab_chats, tab_wl = st.tabs(["💬 Chats", "📚 Watchlist"])
 
     # --- Chats ---
     with tab_chats:
@@ -513,23 +507,6 @@ with st.sidebar:
             use_container_width=True,
         )
 
-    # --- Settings ---
-    with tab_settings:
-        st.selectbox(
-            "Spoiler mode",
-            list(SPOILER_LEVELS),
-            format_func=SPOILER_LABELS.get,
-            key="spoiler_ui",
-            help="Best effort. Not a guarantee.",
-        )
-        st.caption("Off: no limits. On: premise only, no twists or endings.")
-        st.divider()
-        st.markdown("**About**")
-        if titles is not None:
-            st.caption(f"{len(titles)} titles in the dataset.")
-        else:
-            st.caption("Dataset not loaded.")
-
 
 # ---------- main: header ----------
 fact = (
@@ -566,11 +543,8 @@ if not has_user_msg:
                     for pi, prompt in enumerate(prompts):
                         if st.button(prompt, key=f"welcome_{ci}_{pi}", use_container_width=True):
                             st.session_state.pending = prompt
-        st.caption(
-            "Say \"without spoilers\" for spoiler-free answers, "
-            "or \"add Dune to my watchlist\" to save a title."
-        )
-        st.caption("YOMI can make mistakes. Facts marked (general knowledge) may be wrong.")
+        st.caption("Say \"add Dune to my watchlist\" to save a title.")
+        st.caption("YOMI can make mistakes. Double-check important details.")
 
 # ---------- main: input ----------
 typed = st.chat_input("Ask about a title or describe what you want to watch or read")
@@ -589,7 +563,7 @@ if user_text is not None:
             with st.spinner(random.choice(LOADING_TEXTS)):
                 t0 = time.time()
                 reply = ask_bot(user_text)
-                poster = find_poster(user_text)
+                poster = find_poster(user_text, reply)
             fallback = is_fallback(reply)
             show_body(reply, poster)
             if fallback:
