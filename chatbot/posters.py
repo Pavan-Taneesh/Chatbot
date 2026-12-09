@@ -99,12 +99,16 @@ def _fetch(title: str, list_name: str, year: str = "") -> str:
         media = (d.get("data") or {}).get("Media") or {}
         return (media.get("coverImage") or {}).get("large") or ""
     if list_name == "book":
-        d = _get_json(f"https://openlibrary.org/search.json?title={q}&limit=1")
-        docs = d.get("docs") or []
-        cover = docs[0].get("cover_i") if docs else None
-        return f"https://covers.openlibrary.org/b/id/{cover}-M.jpg" if cover else ""
-    return ""
-
+        from chatbot.dataset import load_titles
+        author = next((r.get("creator") for r in load_titles()
+                       if r["title"].lower() == title.lower() and r.get("format") == "book"), "") or ""
+        url = ("https://openlibrary.org/search.json?title=" + q
+               + ("&author=" + urllib.parse.quote(author) if author else "")
+               + "&limit=10&fields=title,cover_i")
+        for doc in _get_json(url).get("docs") or []:
+            if doc.get("cover_i") and fuzz.ratio((doc.get("title") or "").lower(), title.lower()) >= 95:
+                return f"https://covers.openlibrary.org/b/id/{doc['cover_i']}-M.jpg"
+        return ""
 
 def get_poster(title: str, list_name: str, year: str = "") -> str:
     """Image URL or "". Misses are cached too. Network errors are not."""
@@ -116,8 +120,9 @@ def get_poster(title: str, list_name: str, year: str = "") -> str:
         url = _fetch(title, list_name, year)
     except Exception:
         return ""
-    cache[key] = url
-    _save(cache)
+    if url:
+        cache[key] = url
+        _save(cache)
     return url
 def get_character_image(name: str, title: str, list_name: str) -> str:
     """Character image from AniList. Fetch title's top characters, match name here. "" on miss."""
@@ -265,7 +270,7 @@ _ABOUT_PREFIX = re.compile(
 
 
 def parse_title_query(message: str) -> tuple[str, str, str]:
-    """'tell me about the tamil movie Leo 2023' -> ('the Leo', 'ta', '2023')."""
+    """'tell me about the tamil movie Leo 2023' -> ('Leo', 'ta', '2023')."""
     text = _ABOUT_PREFIX.sub("", message or "").strip(" ?.!")
     m = re.search(r"\b((?:19|20)\d{2})\b", text)
     year = m.group(1) if m else ""
@@ -278,7 +283,9 @@ def parse_title_query(message: str) -> tuple[str, str, str]:
             lang = lang or _LANGS[lw]
         elif lw not in ("movie", "film", "series", "show", "tv"):
             words.append(w)
-    return " ".join(words), lang, year
+    title = " ".join(words)
+    stripped = re.sub(r"^(?:the|a|an)\s+", "", title, flags=re.I)
+    return (stripped or title), lang, year
 
 
 def _tmdb_lookup(name: str, lang: str, year: str, key: str):
@@ -317,6 +324,8 @@ def _tmdb_lookup(name: str, lang: str, year: str, key: str):
         "genres": ", ".join(g["name"] for g in d.get("genres") or []),
         "creator": creator,
         "cast": ", ".join(c["name"] for c in (credits.get("cast") or [])[:3]),
+        "cast_roles": [f"{c['name']} as {c['character']}" for c in (credits.get("cast") or [])[:20]
+                       if c.get("name") and c.get("character")],
         "overview": best.get("overview") or d.get("overview") or "",
         "poster": ("https://image.tmdb.org/t/p/w500" + best["poster_path"]) if best.get("poster_path") else "",
     }
@@ -327,14 +336,15 @@ def tmdb_info(name: str, lang: str = "", year: str = ""):
     key = os.getenv("TMDB_API_KEY", "")
     if not key or not (name or "").strip():
         return None
-    ck = f"tmdbinfo|{name.lower()}|{lang}|{year}"
+    ck = f"tmdbinfo2|{name.lower()}|{lang}|{year}"
     cache = _load()
-    if ck in cache:
-        return cache[ck] or None
+    if cache.get(ck):
+        return cache[ck]
     try:
         info = _tmdb_lookup(name, lang, year, key)
     except Exception:
         return None
-    cache[ck] = info or ""
-    _save(cache)
-    return info
+    if info:
+        cache[ck] = info
+        _save(cache)
+    return info or None

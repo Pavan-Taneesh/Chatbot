@@ -12,7 +12,12 @@ import csv, io
 
 from collections import Counter
 from chatbot import watchlist as wl
-from chatbot import posters
+from chatbot import facts, posters
+from faster_whisper import WhisperModel
+from rapidfuzz import fuzz
+from chatbot import facts
+import wave
+import numpy as np
 from chatbot.dataset import load_titles, DATASET_PATH, find_named_title
 from chatbot.domain_detector import detect_domain
 
@@ -29,6 +34,25 @@ st.set_page_config(
     page_icon="🎞️",
     layout="centered",
 )
+
+@st.cache_resource
+def _whisper():
+    return WhisperModel("small", device="cpu", compute_type="int8")
+
+
+def transcribe(audio_file) -> str:
+    audio_file.seek(0)
+    with wave.open(audio_file) as w:
+        sr, ch = w.getframerate(), w.getnchannels()
+        raw = w.readframes(w.getnframes())
+    x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768
+    if ch > 1:
+        x = x.reshape(-1, ch).mean(axis=1)
+    if sr != 16000:
+        n = int(len(x) * 16000 / sr)
+        x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x)
+    segments, _ = _whisper().transcribe(x.astype(np.float32), vad_filter=False, language="en")
+    return " ".join(s.text.strip() for s in segments).strip()
 
 PALETTE = dict(
     BG="#03050A", GLOW="#0A2A66", SURF="#0B1424", SIDE="#060A13", LINE="#1D2B45",
@@ -345,35 +369,52 @@ def _poster_guess(raw: str, full: str = "", year: str = "") -> str | None:
         return _try(fixed)
     return None
 
+def _bare_title_poster(user_text: str, reply: str):
+    """Poster for a bare title message. Only if reply names the same title."""
+    if not reply or len(user_text.split()) > 8:
+        return None
+    info = facts.lookup(user_text, detect_domain(user_text, []))
+    if info and info.get("poster") and info["title"].lower() in reply.lower():
+        return info["poster"]
+    return None
+
 def find_poster(user_text: str, reply: str = "") -> str | None:
     """Character image for 'who is X in Title'. Title cover for plain title questions."""
     try:
         ym = re.search(r"\b((?:19|20)\d{2})\b", reply or "") 
         year = ym.group(1) if ym else ""
-        cm = CHAR_ASK.match(user_text)        
-        if cm:
+        cm = CHAR_ASK.match(user_text)
+        if cm and re.search(r"\b(character|role|who|plays?|played|portray\w*)\b", user_text, re.I):
             char, ttl = cm.group(1).strip(), cm.group(2).strip()
             rec = find_named_title(ttl, titles or [], detect_domain(ttl, []))
             if rec:
-                return posters.get_character_image_any(char, rec["title"], wl.list_of(rec)) or None
-            return posters.get_character_image_any(char, ttl) or None
-
+                img = posters.get_character_image_any(char, rec["title"], wl.list_of(rec))
+            else:
+                img = posters.get_character_image_any(char, ttl)
+            if img:
+                return img
+            info = facts.lookup("tell me about " + ttl, detect_domain(ttl, []))
+            return (info or {}).get("poster") or None
         m = POSTER_ASK.match(user_text)
-        if not m or POSTER_SKIP.search(user_text):
+        if POSTER_SKIP.search(user_text):
             return None
+        if not m:
+            return _bare_title_poster(user_text, reply)
         rec = find_named_title(user_text, titles or [], detect_domain(user_text, []))
         tail = user_text[m.end():]
         print("POSTER rec:", rec and rec["title"], flush=True)  # debug, remove later
-        if not rec:
-            return _poster_guess(posters.spell_fix(tail), user_text, year)
         drop = {"the", "a", "an", "about", "is"}
 
         def toks(s):
             return [t for t in re.sub(r"[^\w\s]", " ", s.lower()).split() if t not in drop]
         typed = " ".join(toks(tail))
-        if fuzz.ratio(typed, " ".join(toks(rec["title"]))) < 85:
-            return _poster_guess(posters.spell_fix(tail), user_text)  # was: return None
-        return posters.get_poster(rec["title"], wl.list_of(rec)) or None
+        if rec and fuzz.ratio(typed, " ".join(toks(rec["title"]))) >= 85:
+            return posters.get_poster(rec["title"], wl.list_of(rec)) or None
+        # not in dataset, or dataset match only fuzzy: verified lookup first
+        info = facts.lookup(user_text, detect_domain(user_text, []))
+        if info and info.get("poster"):
+            return info["poster"]
+        return _poster_guess(posters.spell_fix(tail), user_text, year)    
     except Exception as e:
         print("POSTER ERR", repr(e), flush=True)
         return None
@@ -547,7 +588,18 @@ if not has_user_msg:
         st.caption("YOMI can make mistakes. Double-check important details.")
 
 # ---------- main: input ----------
-typed = st.chat_input("Ask about a title or describe what you want to watch or read")
+audio = st.audio_input("Speak your query")
+voice_text = None
+if audio is not None:
+    key = hash(audio.getvalue())
+    if st.session_state.get("last_audio") != key:
+        st.session_state["last_audio"] = key
+        with st.spinner("Transcribing..."):
+            heard = transcribe(audio)
+        st.caption(f"Heard: {heard!r}")
+        voice_text = heard or None
+
+typed = st.chat_input("Ask about a title or describe what you want to watch or read") or voice_text
 user_text = typed if typed is not None else st.session_state.pending
 st.session_state.pending = None
 

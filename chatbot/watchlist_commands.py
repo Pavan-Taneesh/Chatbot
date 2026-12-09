@@ -11,6 +11,8 @@ import re
 import string
 
 from chatbot import watchlist as wl
+from chatbot import facts
+from rapidfuzz import fuzz
 from chatbot.dataset import find_named_title
 from chatbot.domain_detector import detect_domain
 
@@ -102,6 +104,68 @@ _BARE_TYPE = re.compile(
     rf"^\s*(?:it'?s\s+|its\s+|it is\s+|that'?s\s+|as\s+)?(?:a\s+|an\s+|the\s+)?({_TYPE_ALT})\s*[.!]?\s*$",
     re.IGNORECASE,
 )
+
+
+_YES = re.compile(r"^\s*(?:yes|yeah|yep|yup|y|ok|okay|sure|correct|right)\s*[.!]?\s*$", re.IGNORECASE)
+_CONFIRM_Q = re.compile(r"Did you mean \*\*(.+?)\*\* \((\w+)\)\?")
+_PRON = re.compile(r"\b(add|put|save|mark|set)\s+(?:it|this|that|this one|that one|the same one)\b", re.IGNORECASE)
+_ABOUT = re.compile(r"\b(about|tell me|explain|what is|who is|summary|plot|review)\b", re.IGNORECASE)
+
+
+def _same(a: str, b: str) -> bool:
+    a, b = a.lower().strip(), b.lower().strip()
+    return fuzz.ratio(a, b) >= 90 or a in b or b in a
+
+
+def _answer_to_confirm(message: str, history: list[dict] | None) -> str | None:
+    """Bot asked 'Did you mean X (type)?' and user said yes. Rebuild the add command."""
+    if not history or not _YES.match(message):
+        return None
+    last = history[-1]
+    if last.get("role") != "assistant":
+        return None
+    m = _CONFIRM_Q.search(last.get("content", ""))
+    if not m:
+        return None
+    return f"add {m.group(1)} to my watchlist as a {m.group(2).lower()}"
+
+
+def _last_named(history: list[dict] | None, titles: list[dict]) -> tuple[str, str | None] | None:
+    """Newest title the user asked about in this chat: (title, list type or None)."""
+    seen = 0
+    for m in reversed(history or []):
+        if m.get("role") != "user":
+            continue
+        seen += 1
+        if seen > 6:
+            break
+        text = m.get("content", "")
+        rec = find_named_title(text, titles, detect_domain(text, []))
+        if rec:
+            return rec["title"], wl.list_of(rec)
+        if _ABOUT.search(text):
+            try:
+                info = facts.lookup(text, detect_domain(text, []))
+            except Exception:
+                info = None
+            name = (info or {}).get("title")
+            if name:
+                return name, None
+    return None
+
+
+def _fill_pronoun(message: str, titles: list[dict], history: list[dict] | None) -> str:
+    """'add it to my watchlist' -> 'add Oopiri to my watchlist'. Unchanged if no pronoun or no last title."""
+    if not _PRON.search(message):
+        return message
+    last = _last_named(history, titles)
+    if not last:
+        return message
+    title, kind = last
+    out = _PRON.sub(lambda m: f"{m.group(1)} {title}", message, count=1)
+    if kind and _strip_type(out)[0] is None:
+        out += f" as a {kind}"
+    return out
 
 
 def _answer_to_type_question(message: str, history: list[dict] | None) -> str | None:
@@ -205,12 +269,20 @@ def _extract(clean: str) -> tuple[str, str] | None:
     return None
 
 
+_QUAL = re.compile(
+    r"^(?:the\s+)?(?:(?:telugu|hindi|tamil|malayalam|kannada|english|korean|japanese)\s+)?"
+    r"(?=(?:film|movie|series|show|anime|manga|book|novel)\s)",
+    re.IGNORECASE,
+)
+
+
 def _clean_title(raw: str) -> tuple[str, str | None, bool] | None:
     """Returns (title, type found inside title, looks like a title) or None."""
     t = raw.strip()
     quoted = bool(re.match(r"^[\"'“‘].+[\"'”’]$", t))
     t = t.strip("\"'“”‘’ ").rstrip(".!,;:")
     t = re.sub(r"\s+please$", "", t, flags=re.IGNORECASE)
+    t = _QUAL.sub("", t)
     type_in = None
     m = _LEAD_TYPE.match(t)
     if m:
@@ -260,8 +332,15 @@ def _custom(clean: str, msg: str, type_hint: str | None, status: str) -> str | N
                 "Types: movie, series, anime, manga, book."
             )
         return None
-    return _set(wl.custom_record(title, list_name), status)
-
+    info = None
+    try:
+        info = facts.lookup(f"tell me about {title}", wl.LIST_DOMAIN[list_name])
+    except Exception as e:
+        print(f"[watchlist] lookup failed: {e!r}")
+    official = (info or {}).get("title")
+    if official and not _same(title, official):
+        return f"Did you mean **{official}** ({list_name})? Say yes to add it."
+    return _set(wl.custom_record(official or title, list_name), status)
 
 def _describe(rec: dict) -> str:
     extra = ", not in dataset" if rec.get("custom") else ""
@@ -459,9 +538,13 @@ def handle_watchlist_command(message: str, titles: list[dict], history: list[dic
     msg = (message or "").strip().replace("\u2019", "'")  # curly apostrophe from phones
     if not msg:
         return None
-    full = _answer_to_type_question(msg, history)
+    full = _answer_to_type_question(message, history)
     if full:
         return handle_watchlist_command(full, titles)
+    full = _answer_to_confirm(message, history)      # new
+    if full:                                         # new
+        return handle_watchlist_command(full, titles)  # new
+    msg = _fill_pronoun(msg, titles, history)
     if history and _PRONOUN.search(msg) and not _resolve(msg, titles, None):
         last = _last_title(history, titles)
         if last:
