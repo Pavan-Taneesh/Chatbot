@@ -67,9 +67,9 @@ Open `.env` and set your own keys. Never commit `.env` or share keys in chat.
 | Variable | Used for |
 |---|---|
 | `GEMINI_API_KEY` | Gemini replies. Free key: https://aistudio.google.com/apikey |
-| `GEMINI_MODEL` | Gemini model name |
+| `GEMINI_MODEL` | gemini-3.5-flash-lite |
 | `NVIDIA_API_KEY` | NVIDIA replies. Tried first when set |
-| `NVIDIA_MODEL` | NVIDIA model name |
+| `NVIDIA_MODEL` | nvidia/nemotron-3.5-lightning-30b-a3b |
 | `TMDB_API_KEY` | Movie and series facts and posters |
 | `OMDB_API_KEY` | Poster fallback and cast lookup. Also needed by `tools/enrich_dataset.py` |
 
