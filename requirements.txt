@@ -4,3 +4,4 @@ pandas
 google-genai
 openai
 rapidfuzz
+faster-whisper
